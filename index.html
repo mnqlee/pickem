@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- v1.44.1 The version of THIS page. A test fails if it ever differs from sw.js. -->
-<meta name="app-version" content="v1.44.9">
+<meta name="app-version" content="v1.44.10">
 <title>Weekly NFL Pick’em</title>
 <meta name="description" content="Rank all sixteen games. Highest points wins the week.">
 
@@ -53,7 +53,7 @@
      cache miss, fetched fresh), and an old cached page keeps its own old
      one. The pair always matches. A test fails if this differs from the
      app-version above or from sw.js. -->
-<link rel="modulepreload" href="./firebase-init.js?v=1.44.9">
+<link rel="modulepreload" href="./firebase-init.js?v=1.44.10">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js" crossorigin>
@@ -2669,7 +2669,7 @@ body:not([data-tab="picks"]) .nextup{display:none}
   <button class="fill-own" id="fillOwn">I'll rank them myself</button>
 </div>
 
-<script type="module" src="./firebase-init.js?v=1.44.9"></script>
+<script type="module" src="./firebase-init.js?v=1.44.10"></script>
 <script type="module">
 /* ============================================================
    CONFIG — the only block you edit in this file.
@@ -6970,6 +6970,10 @@ $('#infoBody').addEventListener('click',e=>{
 $('#nextUp').addEventListener('click',finishJump);
 $('#c3row').addEventListener('click',e=>{
   const b=e.target.closest('[data-c3]'); if(!b)return;
+  /* v1.44.10 counted, anonymously, before anything else runs, so a box
+     that opens Standings is told apart from a tap on the Standings tab.
+     Wrapped like usageTab: a counter must never stop the box working. */
+  try{ usageTap(b.dataset.c3); }catch(_){}
   if(b.dataset.c3==='finish'){ finishJump(); return; }
   if(b.dataset.c3==='stand'){
     state.standView='week';
@@ -8265,6 +8269,11 @@ const usage={
   mode:(matchMedia('(display-mode: standalone)').matches||navigator.standalone===true)
        ?'standalone':'browser',
   tabs:Object.fromEntries(TABS.map(t=>[t,0])),
+  /* v1.44.10 BOX TAPS (Lee, Dec 2 2026): how often each of the boxes at the
+     foot of Picks is tapped, so the redesign keeps the ones players use.
+     A count per box per session, nothing else; the four keys are the only
+     ones the security rule accepts. */
+  taps:{pts:0,stand:0,games:0,finish:0},
   visibleMs:0,
   /* The instant the current tab last started being both visible and on
      screen. Null while hidden, which is what makes the arithmetic below
@@ -8299,7 +8308,7 @@ async function usageFlush(){
      already written elsewhere. */
   try{ await PS.recordUsage({
     id:usage.id, mode:usage.mode, started:usage.started,
-    visibleMs:usage.visibleMs, tabs:{...usage.tabs}, wk:state.week }); }
+    visibleMs:usage.visibleMs, tabs:{...usage.tabs}, taps:{...usage.taps}, wk:state.week }); }
   catch(e){ /* deliberately silent */ }
 }
 
@@ -8307,6 +8316,8 @@ async function usageFlush(){
    segment just ended is banked against the tab it was actually spent
    on rather than the one being opened. */
 function usageTab(next){ usageBank(); usage.tab=next; }
+/* One tap on one of the bottom boxes. Unknown names are ignored, never added. */
+function usageTap(k){ if(!Object.prototype.hasOwnProperty.call(usage.taps,k))return; usage.taps[k]+=1; usage.dirty=true; }
 
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible'){

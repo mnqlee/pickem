@@ -193,15 +193,27 @@ service cloud.firestore {
       match /usage/{sessionId} {
         allow create, update: if isMember(poolId)
           && request.resource.data.keys().hasOnly(
-               ['mode', 'started', 'updated', 'visibleMs', 'tabs', 'wk'])
+               ['mode', 'started', 'updated', 'visibleMs', 'tabs', 'taps', 'wk'])
           && request.resource.data.mode in ['browser', 'standalone']
           && request.resource.data.visibleMs is int
           && request.resource.data.visibleMs >= 0
           // Six hours, the same ceiling the client clamps a segment to.
           && request.resource.data.visibleMs <= 21600000
           && request.resource.data.tabs is map
-          && request.resource.data.wk is int;
+          && request.resource.data.wk is int
+          // v1.44.10 taps on the boxes at the foot of Picks: optional (an
+          // older phone sends none), four known names only, whole numbers
+          // 0 to 10000. Still nothing that says who tapped.
+          && (!('taps' in request.resource.data) || validTaps(request.resource.data.taps));
         allow read, delete: if false;
+      }
+      function validTaps(t) {
+        return t is map
+          && t.keys().hasOnly(['pts', 'stand', 'games', 'finish'])
+          && (!('pts' in t) || (t.pts is int && t.pts >= 0 && t.pts <= 10000))
+          && (!('stand' in t) || (t.stand is int && t.stand >= 0 && t.stand <= 10000))
+          && (!('games' in t) || (t.games is int && t.games >= 0 && t.games <= 10000))
+          && (!('finish' in t) || (t.finish is int && t.finish >= 0 && t.finish <= 10000));
       }
 
       // One guess per person per week. Locks and reveals with the

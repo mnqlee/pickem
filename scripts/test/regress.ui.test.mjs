@@ -3183,7 +3183,7 @@ console.log('\n43d. How the app is used, and nothing about who used it');
      !/u_[0-9a-f]{8}/.test(flat) && !/@/.test(flat), flat.slice(0, 160));
   ok('its keys are only the ones the security rule permits',
      Object.keys(r).every(k =>
-       ['id', 'mode', 'started', 'visibleMs', 'tabs', 'wk'].includes(k)),
+       ['id', 'mode', 'started', 'visibleMs', 'tabs', 'taps', 'wk'].includes(k)),
      Object.keys(r).join());
 
   /* ---- THE TIMINGS ---- */
@@ -3240,6 +3240,76 @@ console.log('\n43d. How the app is used, and nothing about who used it');
   await wake();
   ok('no page errors', errors.length === 0, errors[0] || '');
   await ctx.close();
+}
+
+console.log('\n43d2. v1.44.10 the boxes at the foot of Picks are counted, and nothing else is');
+{
+  /* WHY. Lee (Dec 2 2026) wants to know which of the boxes at the foot of
+     Picks players actually tap before they are redesigned. One count per
+     box per session, anonymous like the rest of the row. A box that opens
+     Standings must be told apart from a tap on the Standings tab, so the
+     tab is tapped too and must leave the count alone. */
+  const DAY = 864e5, WEEK = 7 * DAY, MIN = 60e3;
+  const at = (w, off) => new Date(Date.now() - ((w - 1) * WEEK + off)).toISOString();
+  const SUN = 3 * DAY + 61200000 + 260 * MIN;
+  const hide = p => p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
+  const last = p => p.evaluate(() => (window.__usage || []).slice(-1)[0] || null);
+  {
+    const { ctx, page, errors } = await open({ startISO: at(6, SUN), playerCount: 12 });
+    await page.waitForTimeout(600);
+    ok('the boxes are showing (week underway, picks done)', await page.evaluate(() => document.querySelectorAll('#c3row [data-c3]').length === 3
+       && !!document.querySelector('#c3row [data-c3="games"]')), await page.evaluate(() => document.getElementById('c3row').innerText));
+    await page.click('[data-c3="pts"]'); await page.waitForTimeout(450);
+    ok('a box still does its job: points opens its sheet', await page.evaluate(() => !document.getElementById('infoSheet').hidden));
+    await page.click('#infoX', { timeout: 1500 }).catch(() => {}); await page.waitForTimeout(400);
+    await page.click('[data-c3="pts"]'); await page.waitForTimeout(450); await page.click('#infoX', { timeout: 1500 }).catch(() => {}); await page.waitForTimeout(400);
+    await page.click('[data-c3="games"]'); await page.waitForTimeout(450); await page.click('#infoX', { timeout: 1500 }).catch(() => {}); await page.waitForTimeout(400);
+    await page.click('[data-c3="stand"]'); await page.waitForTimeout(700);
+    ok('the place box still opens Standings', await page.evaluate(() => document.querySelector('.tab[data-tab="standings"]').getAttribute('aria-selected') === 'true'));
+    await page.waitForTimeout(500);
+    await page.click('[data-tab="picks"]'); await page.waitForTimeout(300);
+    await page.click('[data-tab="standings"]'); await page.waitForTimeout(300);   // the TAB, not the box
+    await hide(page); await page.waitForTimeout(300);
+    const r = await last(page) || {};
+    ok('v1.44.10 each box is counted on its own: points twice, games once, place once', JSON.stringify(r.taps) === JSON.stringify({ pts: 2, stand: 1, games: 1, finish: 0 }), JSON.stringify(r.taps));
+    ok('v1.44.10 tapping the Standings TAB does not count as a tap on the place box', r.taps && r.taps.stand === 1, JSON.stringify(r.taps));
+    ok('v1.44.10 the taps are only the four known boxes', Object.keys(r.taps || {}).sort().join() === 'finish,games,pts,stand', Object.keys(r.taps || {}).join());
+    ok('v1.44.10 the row with taps still carries no uid, name or email', !('uid' in r) && !/u_[0-9a-f]{8}|@/.test(JSON.stringify(r)), JSON.stringify(r).slice(0, 160));
+    ok('v1.44.10 time after the place box lands on Standings', (r.tabs || {}).standings > 0, JSON.stringify(r.tabs));
+    ok('no page errors', errors.length === 0, errors[0] || '');
+    await ctx.close();
+  }
+  {
+    const { ctx, page, errors } = await open({ startISO: at(6, SUN), playerCount: 12, myPickCount: 10 });
+    await page.waitForTimeout(600);
+    ok('picks unfinished: the red finish box shows instead of games', await page.evaluate(() => !!document.querySelector('#c3row [data-c3="finish"]')));
+    await page.click('[data-c3="finish"]'); await page.waitForTimeout(900);
+    await hide(page); await page.waitForTimeout(300);
+    const r = await last(page) || {};
+    ok('v1.44.10 the finish box is counted too', r.taps && r.taps.finish === 1 && r.taps.pts === 0, JSON.stringify(r.taps));
+    ok('no page errors', errors.length === 0, errors[0] || '');
+    await ctx.close();
+  }
+  {
+    /* Nothing tapped: the row still goes out, with every box at zero. */
+    const { ctx, page, errors } = await open({ startISO: at(6, SUN), playerCount: 12 });
+    await page.waitForTimeout(1200); await hide(page); await page.waitForTimeout(300);
+    const r = await last(page) || {};
+    ok('v1.44.10 a session with no taps sends every box at zero', JSON.stringify(r.taps) === JSON.stringify({ pts: 0, stand: 0, games: 0, finish: 0 }), JSON.stringify(r.taps));
+    /* A broken counter must never stop a box working. */
+    await page.evaluate(() => { const s = document.createElement('div'); s.dataset.c3 = 'toString'; s.className = 'cellbtn'; document.getElementById('c3row').append(s); s.click(); s.remove(); });
+    await page.waitForTimeout(400);
+    /* An unknown name falls through to the info sheet (unchanged behaviour); close it. */
+    if (await page.evaluate(() => !document.getElementById('infoSheet').hidden)) { await page.click('#infoX').catch(() => {}); await page.waitForTimeout(400); }
+    await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); document.dispatchEvent(new Event('visibilitychange')); });
+    await page.click('[data-c3="games"]'); await page.waitForTimeout(450);
+    ok('v1.44.10 an unknown box name is ignored, and the real box still opens', await page.evaluate(() => !document.getElementById('infoSheet').hidden));
+    await page.click('#infoX', { timeout: 1500 }).catch(() => {}); await page.waitForTimeout(300); await hide(page); await page.waitForTimeout(300);
+    const r2 = await last(page) || {};
+    ok('v1.44.10 the unknown name was never added', Object.keys(r2.taps || {}).sort().join() === 'finish,games,pts,stand' && r2.taps.games === 1, JSON.stringify(r2.taps));
+    ok('no page errors', errors.length === 0, errors[0] || '');
+    await ctx.close();
+  }
 }
 
 console.log('\n43e. A failed usage write must never reach a player');

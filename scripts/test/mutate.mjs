@@ -953,7 +953,7 @@ const MUTATIONS = [
   [133, 'wrap: share an empty canvas', "  const cv=wrapCanvas(W);", "  const cv=document.createElement('canvas'); cv.width=1080; cv.height=1350;",
    ['a real picture: paper, a masthead in ink, and the club colours'], 'v44:15'],
   /* v1.44.1: the page and its data file always travel together. */
-  [134, 'data file: back to one unversioned address', '<script type="module" src="./firebase-init.js?v=1.44.9"></script>', '<script type="module" src="firebase-init.js"></script>',
+  [134, 'data file: back to one unversioned address', '<script type="module" src="./firebase-init.js?v=1.44.10"></script>', '<script type="module" src="firebase-init.js"></script>',
    ["both the preload and the script ask for firebase-init.js at this page's version"], 'v44:19'],
   [135, 'data file: no self-heal when the save is missing', "  if(typeof PS.setRivals!=='function'){", "  if(false){",
    ['a page missing the save reloads itself instead of saying "did not save"'], 'v44:19'],

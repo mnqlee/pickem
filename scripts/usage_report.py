@@ -15,7 +15,7 @@ deciding what to improve next season.
 WHAT IS NOT HERE, ON PURPOSE. No uid, no name, no email. The session id
 is minted fresh on every launch and never stored, so two sessions by the
 same person cannot be joined up afterwards, by this script or by
-anything else. firestore.rules enforces that by allowing only six keys
+anything else. firestore.rules enforces that by allowing only seven keys
 on these documents, so it is a property of the database rather than a
 promise about the client.
 
@@ -36,6 +36,10 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 TABS = ["picks", "grid", "standings", "help", "settings"]
+# v1.44.10 the boxes at the foot of Picks, in the order they sit on screen.
+TAPS = ["pts", "stand", "games", "finish"]
+TAP_NAMES = {"pts": "Week points", "stand": "Place", "games": "Games final",
+             "finish": "Finish picking"}
 
 
 def ms(v):
@@ -64,6 +68,17 @@ def _ts(v):
     return float(v) / 1000
 
 
+def _tap(r, k):
+    """One box's count from a row, 0 for anything that is not a whole number."""
+    t = r.get("taps")
+    if not isinstance(t, dict):
+        return 0
+    try:
+        return max(0, int(t.get(k) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def summarise(rows):
     """Everything the report prints, computed in one place.
 
@@ -81,6 +96,9 @@ def summarise(rows):
         "by_day": {},
         "tabs": {t: [] for t in TABS},
         "other_tabs": {},
+        # v1.44.10 per box: sessions that tapped it, and total taps
+        "taps": {k: {"sessions": 0, "taps": 0} for k in TAPS},
+        "tap_rows": 0,        # sessions recorded by a version that counts taps
     }
     for r in rows:
         mode = r.get("mode") or "browser"
@@ -102,6 +120,18 @@ def summarise(rows):
         if ts is not None:
             day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
             out["by_day"][day] = out["by_day"].get(day, 0) + 1
+
+        taps = r.get("taps")
+        if isinstance(taps, dict):
+            out["tap_rows"] += 1
+            for k in TAPS:
+                try:
+                    n = int(taps.get(k) or 0)
+                except (TypeError, ValueError):
+                    n = 0
+                if n > 0:
+                    out["taps"][k]["sessions"] += 1
+                    out["taps"][k]["taps"] += n
 
         tabs = r.get("tabs") or {}
         for name, v in tabs.items():
@@ -163,6 +193,19 @@ def report(s, label):
         print(stat_line(t + " *", vals, s["total_visible"]))
     if s["other_tabs"]:
         print("  * a tab name this script does not know about")
+
+    print(f"\n  Box taps (the boxes at the foot of Picks)")
+    if not s["tap_rows"]:
+        print("    none recorded yet: tap counting starts with v1.44.10")
+    else:
+        print(f"  {'box':<15} {'sessions':>8}  {'share':>5}  {'taps':>5}")
+        for k in TAPS:
+            t = s["taps"][k]
+            print(f"  {TAP_NAMES[k]:<15} {t['sessions']:>8}  "
+                  f"{pct(t['sessions'], s['tap_rows']):>5}  {t['taps']:>5}")
+        if s["tap_rows"] != s["sessions"]:
+            print(f"    (share is of the {s['tap_rows']} session(s) on v1.44.10 or later;"
+                  f" older phones do not count taps)")
 
     print(f"\n  Sessions per day")
     for day in sorted(s["by_day"]):
@@ -242,7 +285,8 @@ def main():
     if a.csv:
         with open(a.csv, "w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["started_utc", "mode", "wk", "visible_ms"] + TABS)
+            w.writerow(["started_utc", "mode", "wk", "visible_ms"] + TABS
+                       + ["tap_" + k for k in TAPS])
             for r in sorted(rows, key=lambda x: _ts(x.get("started")) or 0):
                 t = r.get("tabs") or {}
                 ts = _ts(r.get("started"))
@@ -251,7 +295,8 @@ def main():
                     if ts else "",
                     r.get("mode", ""), r.get("wk", ""),
                     int(r.get("visibleMs") or 0)]
-                    + [int(t.get(k) or 0) for k in TABS])
+                    + [int(t.get(k) or 0) for k in TABS]
+                    + [_tap(r, k) for k in TAPS])
         print(f"\n  Wrote {len(rows)} rows to {a.csv}")
 
     print("\n  Anonymous by construction: these rows carry no uid, no name")

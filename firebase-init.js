@@ -710,7 +710,8 @@ function watchRevealed(wk, cb) {
    credentials, which is the only place the aggregate is assembled. */
 async function recordUsage(row) {
   if (!poolId || !row || !row.id) return;
-  await setDoc(doc(db, 'pools', poolId, 'usage', String(row.id)), {
+  const ref = doc(db, 'pools', poolId, 'usage', String(row.id));
+  const data = {
     mode: String(row.mode || 'browser'),
     started: Timestamp.fromMillis(Number(row.started) || Date.now()),
     updated: serverTimestamp(),
@@ -720,8 +721,23 @@ async function recordUsage(row) {
        would fail the whole write and lose the session. */
     tabs: Object.fromEntries(Object.entries(row.tabs || {})
       .map(([k, v]) => [String(k), Math.max(0, Math.round(Number(v) || 0))])),
+    /* v1.44.10 taps on the boxes at the foot of Picks. Only the four names
+       the rule accepts, each a whole number from 0 to 10000, so a bad value
+       can never fail the write and lose the session's timings with it. */
+    taps: Object.fromEntries(['pts', 'stand', 'games', 'finish']
+      .map(k => [k, Math.min(10000, Math.max(0, Math.round(Number((row.taps || {})[k]) || 0)))])),
     wk: Number(row.wk) || 0
-  });
+  };
+  /* DEPLOY-ORDER SAFETY (v1.44.10). If this app reaches a phone before the
+     rule that accepts `taps` is deployed, the old rule refuses the whole
+     row. Send it again without taps, so the session's timings are never
+     lost to the order two deploys happened in. */
+  try { await setDoc(ref, data); }
+  catch (e) {
+    if (!(e && e.code === 'permission-denied' && 'taps' in data)) throw e;
+    delete data.taps;
+    await setDoc(ref, data);
+  }
 }
 
 /* Sign in with a token minted by the auth Worker. */

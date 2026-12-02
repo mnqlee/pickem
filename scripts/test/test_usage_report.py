@@ -216,5 +216,30 @@ ok("every tab is empty", all(s["tabs"][t] == [] for t in U.TABS))
 ok("and rendering it does not raise", U.report(s, "empty") is None)
 
 
+print("\n10. v1.44.10 box taps: counted per box, old rows left out of the share")
+import io, contextlib
+r1 = row(visible=M, tabs={"picks": M}); r1["taps"] = {"pts": 2, "stand": 1, "games": 0, "finish": 0}
+r2 = row(visible=M, tabs={"picks": M}); r2["taps"] = {"pts": 0, "stand": 3, "games": 1, "finish": 0}
+r3 = row(visible=M, tabs={"picks": M})            # an older phone: no taps field at all
+r4 = row(visible=M, tabs={"picks": M}); r4["taps"] = {"pts": "x", "stand": None, "games": -2, "zzz": 9}
+s = U.summarise([r1, r2, r3, r4])
+ok("sessions that tapped each box", (s["taps"]["pts"]["sessions"], s["taps"]["stand"]["sessions"], s["taps"]["games"]["sessions"], s["taps"]["finish"]["sessions"]) == (1, 2, 1, 0), s["taps"])
+ok("total taps per box", (s["taps"]["pts"]["taps"], s["taps"]["stand"]["taps"], s["taps"]["games"]["taps"]) == (2, 4, 1), s["taps"])
+ok("a row with no taps field is not counted as a tap row", s["tap_rows"] == 3, s["tap_rows"])
+ok("junk values count as no tap, and an unknown box is ignored", "zzz" not in s["taps"] and s["taps"]["games"]["taps"] == 1, s["taps"])
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    U.report(s, "taps")
+txt = buf.getvalue()
+ok("the report has a Box taps section with each box by name", "Box taps" in txt and "Week points" in txt and "Place" in txt and "Games final" in txt, txt[-600:])
+ok("the share is of the sessions that could count taps", "67%" in txt and "older phones do not count taps" in txt, txt[-600:])
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    U.report(U.summarise([r3]), "old only")
+ok("with only older rows it says tap counting starts with v1.44.10", "starts with v1.44.10" in buf.getvalue(), buf.getvalue()[-300:])
+ok("the CSV reader turns junk into 0 instead of crashing", U._tap(r4, "pts") == 0 and U._tap(r4, "games") == 0 and U._tap(r1, "pts") == 2 and U._tap(r3, "pts") == 0)
+ok("the tap summary carries no identity either", not any(k in s["taps"] for k in ("uid", "name", "email")))
+
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

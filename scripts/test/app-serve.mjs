@@ -11,7 +11,10 @@ import fs from 'node:fs';
    worked on. Caught while building this release beside an older tree,
    by grepping the served HTML for a class that was definitely in the
    file on disk and definitely not in the response. */
-const APP = new URL('../../index.html', import.meta.url).pathname;
+/* APP_FILE (v1.44.10): taps.ui.test.mjs serves a copy of index.html it has
+   broken on purpose, on its own port, to prove its checks can fail. Unset,
+   this is the real file beside this one, as it always was. */
+const APP = process.env.APP_FILE || new URL('../../index.html', import.meta.url).pathname;
 let plan = {};
 
 const STUB = `

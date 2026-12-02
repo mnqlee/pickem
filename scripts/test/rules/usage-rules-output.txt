@@ -1,0 +1,53 @@
+Usage rule test. Rules: firestore.rules (16885 bytes). Emulator 127.0.0.1:8080, project demo-pickem-usage.
+
+0. Every break still finds its line
+  ok   M1 applies: taps may hold any box name
+  ok   M2 applies: taps are not checked at all
+  ok   M3 applies: a points count can be negative or huge
+  ok   M4 applies: a points count can be a fraction
+  ok   M5 applies: a place count can be negative
+  ok   M6 applies: a games count can be negative
+  ok   M7 applies: a finish count can be negative
+  ok   M8 applies: a usage row may carry a uid
+  ok   M9 applies: a usage row may carry any extra key
+  ok   M10 applies: anyone signed in may write usage
+  ok   M11 applies: usage can be read
+
+1. The rule as it is
+  ok   A1 an older phone (v1.44.9) sends a row with no taps
+  ok   A2 v1.44.10 sends a row with all four taps
+  ok   A3 a session that tapped nothing (every box at zero)
+  ok   A4 the next flush rewrites the same session with more taps
+  ok   A5 the top of the range, 10000 taps
+  ok   A6 taps with only some of the four boxes
+  ok   D1 a tap on a box name the app does not have
+  ok   D2p a negative points count
+  ok   D2s a negative place count
+  ok   D2g a negative games count
+  ok   D2f a negative finish count
+  ok   D3 more than 10000 taps
+  ok   D4 taps that are not a map
+  ok   D5 a count that is not a whole number
+  ok   D6 a row with taps AND a uid
+  ok   D7 someone outside the pool writes a row
+  ok   D8 the owner reads usage
+  ok   D8b a member reads one usage row
+  ok   D9 a row with a stray extra key
+  ok   D10 a count sent as text
+
+2. The rule broken on purpose: the named refusals must go red
+  ok   M1 taps may hold any box name: caught by D1
+  ok   M2 taps are not checked at all: caught by D1, D2p, D3, D4, D5
+  ok   M3 a points count can be negative or huge: caught by D2p, D3
+  ok   M4 a points count can be a fraction: caught by D5
+  ok   M5 a place count can be negative: caught by D2s
+  ok   M6 a games count can be negative: caught by D2g
+  ok   M7 a finish count can be negative: caught by D2f
+  ok   M8 a usage row may carry a uid: caught by D6
+  ok   M9 a usage row may carry any extra key: caught by D6, D9
+  ok   M10 anyone signed in may write usage: caught by D7
+  ok   M11 usage can be read: caught by D8
+
+Refusals not proven by a break (they fail closed whatever the rule says): D8b, D10
+
+42 passed, 0 failed
