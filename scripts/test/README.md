@@ -10,19 +10,185 @@ one is the same class of mistake as a green run that graded a stale file.
     npm i -D playwright && npx playwright install chromium   # once
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out test_key.pem
     cp ../../worker/auth.js /tmp/auth.mjs      # NOTE: /tmp — see below
+    cp ../../worker/league.js /tmp/league.js   # auth.js imports it (v1.47.0)
+    cp ../../worker/push.js /tmp/push.js
+    cp ../../worker/codes.js /tmp/codes.js     # v1.52.0: the one-time code box
+
+    node league.test.mjs         # 156 the league desk: owner, commissioners,
+                                 #     create and join through the server. Copies
+                                 #     the Worker to a fresh temp folder itself,
+                                 #     so it needs neither line above. 29 of the
+                                 #     114 are on-purpose breaks of league.js
+    # the security rules need the Firestore emulator: docs/RULES-TESTS.md (201)
+    node desk.calls.test.mjs     #  53 v1.48.0: the PS.league* calls in the
+                                 #     real firebase-init.js, against a recording
+                                 #     desk, plus 18 on-purpose breaks
+    node league.ui.test.mjs      # 155 v1.48.0: the Owner section, "Who takes
+                                 #     over?" and "Start a league" at 390px.
+                                 #     Starts its own app-serve on port 8097.
+                                 #     37 of the 155 are on-purpose breaks of
+                                 #     index.html (about 35 minutes; NOMUT=1
+                                 #     skips them, ONLY=U7,U8 runs just those)
+    node shots-league.mjs        #     pictures of those screens, docs/mockups/built-*.png
+                                 #     (needs PORT=8096 node app-serve.mjs &)
 
     node picks-audit.mjs         #  59 every design choice, still in the build
     node auth.core.test.mjs      #  27 sign-in Worker, happy path and edges
-    node auth.stress.test.mjs    #  49 sign-in Worker, adversarial
+    node auth.stress.test.mjs    #  50 sign-in Worker, adversarial
+    node auth.codes.test.mjs     #  56 v1.52.0 one-time codes: each of Lee's
+                                 #     rules end to end (once, 10 min, 5 wrong,
+                                 #     replace, races, storage down, zeros)
+    node codes-breaks.mjs        #  19 on-purpose breaks of codes.js and
+                                 #     auth.js; every one must turn a suite red
     node nudge.test.mjs          #  42 reminder scheduling
     node reminder-copy.test.mjs  #  50 the words in every reminder
-    node reminder-send.test.mjs  #  22 which reminders get sent, and to whom
+    node reminder-send.test.mjs  #  31 which reminders get sent, and to whom
+                                 #     (v1.53.0: the who-has-picked document
+                                 #     only ever SKIPS; real picks decide a send)
+    node pools.ui.test.mjs       #  49 v1.78.0 the first open (public pool, start a
+                                 #     league, a code), You're in, the small league
+                                 #     banner, sign-in with no link code, a seat
+                                 #     given back (own server on 8178)
+    node newcode.ui.test.mjs     #  19 v1.81.0 a new join code: the row for whoever
+                                 #     runs the league, the check first, the new code
+                                 #     everywhere at once (own server on 8182; 8 breaks)
+    node remove.ui.test.mjs      #  33 v1.85.0 remove a player, with undo: the row
+                                 #     for whoever runs it, never yourself, the
+                                 #     check first, Undo for 30 days, Let back in
+                                 #     after (or when Undo cannot work), a slow or
+                                 #     refused desk, 320px (own server on 8202; 14 breaks)
+    node notice.ui.test.mjs      #  38 v1.85.0 the commissioner's note to the league:
+                                 #     write, post, change, take down (never by just
+                                 #     closing, never by Return), the banner for 7
+                                 #     days or until closed, a new note shows again,
+                                 #     drawn as text (own server on 8203; 16 breaks)
+    node photos.ui.test.mjs      #  63 v1.82.0 pictures: a photo from the camera
+                                 #     roll made 96px on the phone, or one of 15
+                                 #     glass avatars; the player pass, at 320px
+                                 #     too; a slow or half save; public pools
+                                 #     show avatars, never photos. v1.83.0 each
+                                 #     player's red or black glass, a color change
+                                 #     sent alone, the helmet with your initials.
+                                 #     v1.83.1 the picture buttons line up, THIS
+                                 #     WEEK in full, ticket words lean with it.
+                                 #     v1.84.0/v1.85.0 Done saves (and waits for a
+                                 #     photo still being made ready).
+                                 #     Uses photo-sample.jpg (own server on 8183;
+                                 #     37 breaks)
+    node tickets.ui.test.mjs     #  30 v1.80.0 the tickets: "You're in" at the end of
+                                 #     the first screens and Enter league tearing the
+                                 #     stub, the League-tab join ticket, the invite
+                                 #     ticket on walkthrough 1, the commissioner pass
+                                 #     before and after the season, seats, and kickoff
+                                 #     in the phone's own clock (own server on 8181;
+                                 #     13 breaks)
+    node races.ui.test.mjs       #  90 v1.77.0 races in the Season tab, the Week 1/10
+                                 #     tip, the half-season switch, Sitting out, the
+                                 #     Grid fold, Your rivals, the Standings gutter
+                                 #     (own server on 8177; 35 breaks, ~1 hour)
+    node leaguetab.ui.test.mjs   #  31 v1.55.0 the League tab: sub tabs
+                                 #     (League, Profile, Help, Owner), the
+                                 #     league strip, Leagues you run, plus 14
+                                 #     on-purpose breaks. Port 8095
+    node health.ui.test.mjs      #  11 v1.57.0 the owner-only "Scoring needs a
+                                 #     a look" bar, plus 3 breaks. Port 8082
+    node who.ui.test.mjs         #  21 v1.58.0 a player's "Invite a friend"
+                                 #     and "See who's playing" sheet, plus
+                                 #     15 breaks. Port 8083
+    node copy.data.test.mjs      #  53 v1.75.1 copy my picks to another league,
+                                 #     the REAL data layer on the fake Firestore:
+                                 #     fill and replace, never two picks on one
+                                 #     rank (swaps, refused writes), kicked-off
+                                 #     games untouched, server-only reads,
+                                 #     a 15 s write limit, plus 15 breaks
+    node copy.ui.test.mjs        #  66 v1.75.1 the end-of-Picks message (only in
+                                 #     2+ leagues) and the copy sheet, plus 13
+                                 #     breaks. Port 8196
+    node reads.cut.test.mjs      #  48 v1.76.0 item 22, reads per open under 10:
+                                 #     the real app on the counting fake Firestore,
+                                 #     every screen compared with v1.75.1 (OLD=folder
+                                 #     holding its index.html and firebase-init.js),
+                                 #     scores from one document and every fallback,
+                                 #     tiebreakers and `held`, archive, my picks
+                                 #     a week, plus 14 breaks (about 25 minutes;
+                                 #     SECS=1,2 runs sections, ONLY=B3 breaks)
+    node livedoc.worker.test.mjs #  27 v1.76.0 worker/live.js writes the week's
+                                 #     scores document and heals it, plus 10 breaks
+    python3 test_idle_public.py  #  18 v1.78.0 public pools give back seats after
+                                 #     3 weeks with no picks
+    python3 test_picked_count.py #  10 v1.77.0 score_week's per-week picked count
+    python3 test_live_doc.py     #  31 v1.76.0 score_week's sync_live and the
+                                 #     archive field, plus 10 breaks
+    node gbar.ui.test.mjs        #  85 v1.75.0 the glass tab bar: taps, code and
+                                 #     keyboard switching, drag and the magnet,
+                                 #     speed (a tap moves it in 0.13 s or less),
+                                 #     the lens lining up with the real icons,
+                                 #     the Picks icon rows and "You're set",
+                                 #     plus 11 breaks. Port 8192
+    node mine.ui.test.mjs        #  34 v1.59.0 "Your leagues" with Switch, and
+                                 #     "Join another league" (joins without
+                                 #     switching, then Stay here or Switch),
+                                 #     plus 17 breaks. Port 8084
+    node ownerfast.ui.test.mjs   #  10 v1.61.0 the Owner tab is there the
+                                 #     moment League opens (asked at boot,
+                                 #     plain players remembered and skipped),
+                                 #     plus 4 breaks. Port 8086
+    node profile.ui.test.mjs     #  38 v1.64.0 the slim Profile: the player
+                                 #     card (figures match Standings), the
+                                 #     sheets and their stacking, Edit
+                                 #     profile and the word filter, focus
+                                 #     and tab changes, plus 20 breaks.
+                                 #     Port 8085
+    node words.sync.test.mjs     #   6 v1.64.0 the rename word filter in
+                                 #     firebase-init.js matches the desk's
+    node legal.ui.test.mjs       #  17 v1.70.0 Privacy and terms: the Account
+                                 #     group, the sheet, privacy.html saying the
+                                 #     same words (legal.js), the sign-in link,
+                                 #     plus 9 breaks. Port 8081
+    node report.ui.test.mjs      #  15 v1.71.0 Report a problem or a name on
+                                 #     the phone, plus 8 breaks. Port 8087 (the
+                                 #     desk's half is league.test, report:)
+    node gone.ui.test.mjs        #  37 v1.72.0 Leave a league, Delete my
+                                 #     account, and the asterisk: former
+                                 #     players keep past weeks ("* No longer in
+                                 #     this league"), never offered as a pick,
+                                 #     the Wrap counts, plus 22 breaks. Port 8089
+                                 #     (the desk's half is league.test,
+                                 #     leave/delete:)
+    python3 former_sim.py --mut  #   7 v1.72.0 the real scorer still scores
+                                 #     players who left (same winner as the
+                                 #     phone), no push to them, plus 4 breaks
+    node names.perleague.test.mjs # 12 v1.69.0 a name per league: opening a
+                                 #     league keeps its own name, the roster
+                                 #     follows it, Edit profile renames one
+                                 #     league only, plus 6 breaks
+    node nudge.ui.test.mjs       #  37 v1.56.0 Nudge on screen: the button,
+                                 #     the check before sending, "Nudged at",
+                                 #     the once-a-day hold, and a player's
+                                 #     "Commissioner note:" bar, plus 16
+                                 #     on-purpose breaks. Port 8084
+    node switch.ui.test.mjs      #  21 v1.55.1 switching leagues, watched
+                                 #     frame by frame: strip, landing tab,
+                                 #     ticket drawn whole, kept copies per
+                                 #     league and per person, plus 16
+                                 #     on-purpose breaks. Port 8088
+    node ticket.ui.test.mjs      #  47 v1.54.0 the Commissioner ticket in
+                                 #     Settings, plus 21 on-purpose breaks of
+                                 #     index.html (NOMUT=1 skips them). Starts
+                                 #     its own app-serve on port 8096
+    node progress-breaks.mjs     #  13 v1.53.0 on-purpose breaks of the
+                                 #     who-has-picked code in firebase-init.js
+                                 #     and live.js (about 5 minutes)
     node live-auth.test.mjs      #  20 the live Worker's auth
     node reveal.test.mjs         #  19 the reveal margin: fast by default,
                                  #     widening only when Firestore refuses
 
     node serve.mjs &
-    node signin.ui.test.mjs      #  48 sign-in screens in a real browser
+    node signin.ui.test.mjs      #  68 sign-in screens in a real browser
+                                 #     (v1.61.0 section 16: slim screen fits
+                                 #     390x664, intro screens once per phone,
+                                 #     slow join / slow load never strand
+                                 #     the player; needs serve.mjs on 8099)
     node invite.ui.test.mjs      #   5 bare-domain invite links
 
     node app-serve.mjs &
@@ -30,7 +196,10 @@ one is the same class of mistake as a green run that graded a stale file.
     node season.ui.test.mjs      #  21 full 18-week season, 25-40 players
     node scale.ui.test.mjs       #  21 50 players, all 18 weeks, 390 and 320px
     node regress.ui.test.mjs     # 678 bugs that shipped, so they cannot return
-    node week5.ui.test.mjs       # 474 v1.43.0: an oracle for every number the
+    node week5.ui.test.mjs       # 173 v1.43.0 (v1.75.0: the boxes and their
+                                 #     sheets are retired with the bar; the
+                                 #     Standings oracle now opens from the tab
+                                 #     bar): an oracle for every number the
                                  #     week-so-far bar, its sheets, Standings,
                                  #     the week strip and the records print,
                                  #     plus the layout Lee chose from mockups
@@ -51,10 +220,6 @@ one is the same class of mistake as a green run that graded a stale file.
 
     python season_sim.py         # 128 the REAL scorer, 50 players, 18 weeks
     python test_result_copy.py   #  30 what a player reads on Tuesday morning
-    python test_kickoff_sync.py  #  25 a kickoff the NFL moves is followed by the
-                                 #     daily lines run, and every saved pick for it
-                                 #     is sealed until the new time (16 checks, 9 breaks)
-    python test_repin_reveals.py #  21 re-sealing picks when a kickoff moves
     python test_status_env.py    #  32 the four variables the week closer reads
     python test_loop_window.py   #  49 the Live-scores window's own shell logic
     python test_usage_report.py  #  33 the usage aggregate, and that it
@@ -627,3 +792,20 @@ friendly "3 tries left" layer; the real gate is the `PINS_LIMITER` /
 evaluated at the edge. `auth.stress.test.mjs` asserts the KV undercount on
 purpose (the fail-open path, for an account without the Rate Limiting
 API) and separately tests the bindings in section K.
+
+## Added in v1.50.0 (Nov 12 2026)
+
+| Suite | What it holds | Run | Needs |
+|---|---|---|---|
+| `league.isolation.test.mjs` | A new player shows in their own league's Standings (0 points) and Grid and nowhere else. The app never asks for another league's data. Two leagues at once, real page and data layer. | `node scripts/test/league.isolation.test.mjs` | nothing running. About 2 minutes, 2 more per break (`NOMUT=1`, `ONLY=I3,I4`) |
+| `names.xss.test.mjs` | A player or league name is always shown as text, never run as code. | `node scripts/test/names.xss.test.mjs` | nothing running |
+| `secrets.test.mjs` | No key, token or live identifier in any tracked file or in the page. | `node scripts/test/secrets.test.mjs` | no packages. Best run on Lee's PC, where it sees the whole repo through git |
+| `test_repin_reveals.py` | A moved kickoff re-seals saved picks and tiebreak guesses in every league. | `python scripts/test/test_repin_reveals.py` | nothing |
+| `test_league_isolation.py` | v1.57.0 one league that fails to score (in its working out or its save, or too big for one save) cannot stop the others: they score exactly as before, nothing of the failed one is written, `ops/health_{season}` records it per week, the run ends red. 15 checks, 7 breaks. | `python scripts/test/test_league_isolation.py` | nothing |
+| `test_backup_restore.py` | v1.57.0 backup of each league to JSON and restore of ONE league exactly as it was: dry run changes nothing, added records removed, the league before the restore saved first, nothing else touched. 11 checks, 4 breaks. | `python scripts/test/test_backup_restore.py` | nothing |
+| `test_scores_heartbeat.py` | v1.57.0 the score pull's heartbeat (only when games matched) and `finalAt` (set once). 8 checks, 3 breaks. | `python scripts/test/test_scores_heartbeat.py` | nothing |
+
+`reads-true.mjs` gained `extra` (more documents on top of the usual world).
+The league desk suite is 257 with breaks (section 10: address as typed,
+owner is not a commissioner, "joined" notices, emails only to the owner).
+The rules suite is 190 on the emulator, 42 in the dry run.

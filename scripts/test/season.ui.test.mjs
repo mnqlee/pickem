@@ -1,5 +1,8 @@
 /* A full simulated season: 25+ players, 18 weeks, 272 games. */
 import { chromium } from 'playwright';
+import fs from 'node:fs';
+/* v1.85.0 the main pool's own code, as the page names it (test copy or live). */
+const MAIN = (fs.readFileSync(new URL('../../index.html', import.meta.url), 'utf8').match(/const DEFAULT_JOIN='([A-Z0-9]+)'/) || [])[1];
 const BASE = 'http://127.0.0.1:8098';
 const browser = await chromium.launch();
 let pass = 0, fail = 0; const fails = [];
@@ -102,7 +105,9 @@ console.log('\nC. Every week of the season opens cleanly');
 
 console.log('\nD. The membership trap that broke the live site');
 {
-  const { ctx, page, errs } = await open({ ...MID, playerCount: 25, notAMember: true });
+  /* v1.78.0: the main pool (its code is the app's default) is the one a
+     non-member is joined to automatically; any other league is not. */
+  const { ctx, page, errs } = await open({ ...MID, playerCount: 25, notAMember: true, pool: { joinCode: MAIN } });
   const s = await page.evaluate(() => ({
     booted: document.getElementById('boot').classList.contains('hide'),
     cards: document.querySelectorAll('#slate .card').length,

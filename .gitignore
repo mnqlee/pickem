@@ -49,3 +49,10 @@ backups/
 
 # Usage reports stay off the public repo
 *.csv
+
+# The rules suite writes its last result here so a Claude session can read
+# it back. A result, not source.
+scripts/test/rules/rules-test-output.txt
+
+firestore-debug.log
+*-debug.log

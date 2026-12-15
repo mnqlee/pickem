@@ -55,10 +55,24 @@ class Snapshot:
         return (self._data or {}).get(field)
 
 
+class _Delete:
+    def __repr__(self): return "DELETE_FIELD"
+DELETE_FIELD = _Delete()      # stands in for firestore.DELETE_FIELD (v1.76.0)
+
+
+class Increment:
+    """Stands in for firestore.Increment (v1.78.0): adds to what is stored."""
+    def __init__(self, n): self.n = n
+
+
 def _deep_merge(base, patch):
     """Firestore's merge=True: nested maps merge, scalars and lists replace."""
     for k, v in patch.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
+        if v is DELETE_FIELD:
+            base.pop(k, None)
+        elif isinstance(v, Increment):
+            base[k] = (base.get(k) if isinstance(base.get(k), (int, float)) else 0) + v.n
+        elif isinstance(v, dict) and isinstance(base.get(k), dict):
             _deep_merge(base[k], v)
         else:
             base[k] = copy.deepcopy(v)
@@ -133,7 +147,10 @@ class Query:
             # subcollection's documents would leak into the parent query.
             if len(key) != depth + 1 or list(key[:depth]) != self._path:
                 continue
-            if all(_OPS[op](data.get(f), v) for f, op, v in self._filters):
+            # Like Firestore, a document without the field never matches a
+            # range filter (it used to raise TypeError here instead).
+            if all((data.get(f) is not None or op in ("==", "!=")) and _OPS[op](data.get(f), v)
+                   for f, op, v in self._filters):
                 rows.append((key[-1], data))
         if self._order:
             rows.sort(key=lambda r: r[1].get(self._order), reverse=self._desc)
@@ -190,7 +207,13 @@ class _Batch:
     def set(self, ref, data, merge=False):
         self._ops.append((ref, data, merge))
 
+    def delete(self, ref):      # v1.78.0 idle_public removes memberships in its batch
+        self._ops.append((ref, None, "delete"))
+
     def commit(self):
         for ref, data, merge in self._ops:
-            ref.set(data, merge=merge)
+            if merge == "delete":
+                ref.delete()
+            else:
+                ref.set(data, merge=merge)
         self._ops = []

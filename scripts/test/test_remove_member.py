@@ -92,8 +92,20 @@ db2 = seed(); orig = copy.deepcopy(db2.docs)
 rm.run(db2, args("--uid", GONE, "--delete"), confirm=lambda _: "DELETE", out=lambda *x: None)
 path = sorted(os.path.join(BK, f) for f in os.listdir(BK) if GONE in f)[-1]
 rm.run(db2, args("--restore", path), out=lambda *x: None)
-ok("every document is back exactly as it was", db2.docs == orig,
-   [k for k in set(orig) | set(db2.docs) if orig.get(k) != db2.docs.get(k)][:3])
+# The restore also rebuilds the week documents of revealed picks
+# (reveal_doc.py), which this seed never had; everything else is exact.
+# v1.60.0: it also rebuilds the one-document standings (standings_doc.py).
+_nr = lambda d: {k: v for k, v in d.items() if k[2:3] != ("reveals",) and k[2:3] != ("snapshots",)}
+ok("every document is back exactly as it was", _nr(db2.docs) == _nr(orig),
+   [k for k in set(_nr(orig)) | set(_nr(db2.docs)) if orig.get(k) != db2.docs.get(k)][:3])
+_sd = db2.docs.get(("pools", "P1", "snapshots", "standings")) or {}
+_rd = db2.docs.get(("pools", "P1", "snapshots", "roster")) or {}
+ok("and the one-document roster matches the restored members",
+   _rd.get("members") == {k[3]: v for k, v in db2.docs.items() if k[:3] == ("pools", "P1", "members")} and _rd.get("count") == 3, _rd)
+ok("and the one-document standings matches the restored standings",
+   _sd.get("rows") == {k[3]: v for k, v in db2.docs.items() if k[:3] == ("pools", "P1", "standings")}, _sd)
+ok("and the rebuilt week documents include the restored player",
+   all(GONE in v.get("picks", {}) for k, v in db2.docs.items() if k[2:3] == ("reveals",) and v.get("count")))
 
 print("\nRefusals")
 db = seed(); before = copy.deepcopy(db.docs); buf, out = lines()

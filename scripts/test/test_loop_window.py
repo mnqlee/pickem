@@ -44,6 +44,11 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 WF = os.path.join(REPO, ".github", "workflows", "scores-loop.yml")
+# The test copy keeps its workflows switched off in workflows-disabled
+# (make_staging.py), so this suite could not find the file there and
+# stopped before running a single check. Same file, either folder.
+if not os.path.exists(WF):
+    WF = os.path.join(REPO, ".github", "workflows-disabled", "scores-loop.yml")
 
 P = F = 0
 

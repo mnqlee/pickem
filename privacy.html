@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#121210">
+<title>Privacy and terms · Weekly NFL Pick'em</title>
+<!-- v1.70.0 the page the sign-in screen links to. The words come from
+     legal.js, the same file the Profile sheet uses. -->
+<style>
+:root{--shell:#121210;--paper:#FAF7F1;--chalk:#a8a39a;--stamp:#C8302A}
+*{box-sizing:border-box}
+body{margin:0;background:var(--shell);color:var(--paper);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;padding:24px 16px 48px}
+main{max-width:560px;margin:0 auto}
+h1{font-size:26px;margin:0 0 4px;letter-spacing:-.02em}
+.sub{color:var(--chalk);font-size:13px;margin:0 0 20px}
+.doc{margin-bottom:18px}
+.doc h3{margin:0 0 8px;font-size:18px}
+/* v1.74.0 the app's standard box: white title, grey text right under it */
+.lg-sec{background:#1f1f1c;border:1px solid rgba(250,247,241,.08);border-radius:14px;padding:11px 14px;margin-bottom:8px}
+.doc h4{margin:0;font-size:15px;line-height:1.3;color:var(--paper)}
+.doc p{margin:2px 0 0;font-size:13.5px;line-height:1.4;color:var(--chalk)}
+a{color:#E5594E}
+</style>
+</head>
+<body>
+<main>
+  <h1>Privacy and terms</h1>
+  <p class="sub" id="upd">Short and plain.</p>
+  <section class="doc" id="privacy"><h3>Privacy</h3><div id="pBody">Loading.</div></section>
+  <section class="doc" id="terms"><h3>Terms</h3><div id="tBody">Loading.</div></section>
+  <p class="sub"><a href="./">Back to the app</a></p>
+</main>
+<script type="module">
+import { PRIVACY, TERMS, UPDATED, render } from './legal.js?v=1.74.0';
+document.getElementById('pBody').innerHTML = render(PRIVACY);
+document.getElementById('tBody').innerHTML = render(TERMS);
+document.getElementById('upd').textContent = 'Short and plain. Last updated ' + UPDATED + '.';
+</script>
+</body>
+</html>

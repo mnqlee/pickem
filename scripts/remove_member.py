@@ -164,9 +164,22 @@ def list_members(db, pid, pd):
     return rows
 
 
+def drop_copies(db, pid):
+    """v1.60.0: delete the one-document roster and standings BEFORE the
+    members or standings change, so a failure part way can only cost the
+    app extra reads, never show it a copy that is wrong but adds up. They
+    are rebuilt at the end."""
+    for mod in ("roster_doc", "standings_doc"):
+        try:
+            __import__(mod).drop(db, pid)
+        except Exception as e:
+            print(f"  !! could not clear the {mod.split('_')[0]} copy first: {e}")
+
+
 def remove(db, pid, uid, found):
     """Delete everything in `found`. Roster key last: it is the one shared doc."""
     p = db.collection("pools").document(pid)
+    drop_copies(db, pid)
     for doc_id in found["picks"]:
         p.collection("picks").document(doc_id).delete()
     for doc_id in found["tiebreaks"]:
@@ -181,11 +194,52 @@ def remove(db, pid, uid, found):
         if uid in roster:
             roster.pop(uid)
             rref.set(roster)          # whole document, minus this one key
+    # The week documents of revealed picks (reveal_doc.py) copy picks, so
+    # they lose this player too. Best effort: the app ignores rows for
+    # anyone not on the roster, and the next scoring run cannot add them
+    # back because their picks are gone.
+    try:
+        from reveal_doc import drop_uid
+        drop_uid(db, pid, uid)
+    except Exception as e:
+        print(f"  !! reveals documents not updated: {e}")
+    # v1.53.0 who has picked: their entry claims games their picks no
+    # longer hold. Left there, the reminders would skip them once they
+    # rejoin (same uid, no picks) and they would score a zero. A missing
+    # entry is always safe: the reminders then read the real picks.
+    try:
+        drop_progress(db, pid, uid)
+    except Exception as e:
+        print(f"  !! who-has-picked documents not updated: {e}")
+    # v1.60.0 the one-document standings and roster copies.
+    try:
+        from standings_doc import rebuild
+        rebuild(db, pid)
+    except Exception as e:
+        print(f"  !! standings document not updated: {e}")
+    try:
+        from roster_doc import rebuild as rebuild_roster
+        rebuild_roster(db, pid)
+    except Exception as e:
+        print(f"  !! roster document not updated: {e}")
+
+
+def drop_progress(db, pid, uid):
+    """Take one player's field out of every pools/{pid}/progress/{wk}."""
+    changed = []
+    for d in db.collection("pools").document(pid).collection("progress").stream():
+        v = d.to_dict() or {}
+        if uid in v:
+            v.pop(uid)
+            d.reference.set(v)        # whole document, minus this one field
+            changed.append(d.id)
+    return changed
 
 
 def restore(db, backup):
     pid, uid, found = backup["pool"], backup["uid"], _unjson(backup["data"])
     p = db.collection("pools").document(pid)
+    drop_copies(db, pid)
     for doc_id, d in found["members"].items():
         p.collection("members").document(doc_id).set(d)
     for doc_id, d in found["picks"].items():
@@ -194,8 +248,28 @@ def restore(db, backup):
         p.collection("tiebreaks").document(doc_id).set(d)
     for doc_id, d in found["standings"].items():
         p.collection("standings").document(doc_id).set(d)
+    try:
+        from standings_doc import rebuild
+        rebuild(db, pid)
+    except Exception as e:
+        print(f"  !! standings document not updated: {e}")
+    if True:
+        try:
+            from roster_doc import rebuild as rebuild_roster
+            rebuild_roster(db, pid)
+        except Exception as e:
+            print(f"  !! roster document not updated: {e}")
     if found.get("roster") is not None:
         p.collection("private").document("roster").set({uid: found["roster"]}, merge=True)
+    # Their picks are back: rebuild the weeks they had picks in.
+    try:
+        from reveal_doc import rebuild_weeks
+        season = str((p.get().to_dict() or {}).get("season") or "")
+        weeks = [d.get("wk") for d in found["picks"].values() if d.get("wk")]
+        if season and weeks:
+            rebuild_weeks(db, season, season, pid, weeks)
+    except Exception as e:
+        print(f"  !! reveals documents not rebuilt: {e}")
     return pid, uid
 
 

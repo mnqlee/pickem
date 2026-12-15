@@ -27,6 +27,14 @@ const ok = (n, c, x = '') => { if (c) { pass++; console.log('  ok   ' + n); }
   else { fail++; fails.push(n + (x ? ' -> ' + x : '')); console.log('  FAIL ' + n + (x ? '  -> ' + x : '')); } };
 
 const browser = await chromium.launch();
+/* v1.55.0: the League tab (was Settings) has sub tabs. Most of what this
+   suite checks there (alerts, time zone, version) is under Profile, so every
+   page starts with Profile remembered, as a player who last looked there
+   would. Checks of the rules or the archive open Help themselves. */
+{ const nc = browser.newContext.bind(browser);
+  browser.newContext = async (...a) => { const c = await nc(...a);
+    await c.addInitScript(() => { try { if (!localStorage.getItem('ps_sub')) localStorage.setItem('ps_sub', 'profile'); } catch (e) {} });
+    return c; }; }
 
 /* NOTIFICATION PERMISSION IS FAKED HERE, AND IT HAS TO BE.
 
@@ -56,6 +64,10 @@ async function open(plan = {}, opts = {}) {
      from before the first paint. Installed as an init script because a
      PerformanceObserver added after load has already missed the shifts
      that matter, which all happen in the first few hundred ms. */
+  /* A returning player's phone already holds its league (ps_pool), which is
+     what lets the v1.55.0 league strip take its space before the first
+     paint. The stand-in data layer does not write it, so this does. */
+  if (opts.observeShifts) await ctx.addInitScript(() => { try { localStorage.setItem('ps_pool', 'p_test'); } catch (e) {} });
   if (opts.observeShifts) await ctx.addInitScript(() => {
     window.__shifts = [];
     new PerformanceObserver(list => {
@@ -283,6 +295,12 @@ console.log('\n8. A notification switch that did not save must not look on');
   const { ctx, page, errors } = await open({ fail: { upsertRoster: true } });
   await page.click('[data-tab="settings"]').catch(() => {});
   await page.waitForTimeout(400);
+  // v1.55.0: the alert switches are under the League tab's Profile.
+  await page.click('#subSeg [data-sub="profile"]').catch(() => {});
+  await page.waitForTimeout(150);
+  /* v1.64.0: the switches live in the Reminders sheet. */
+  await page.click('#pfOpt [data-ps="rem"]').catch(() => {});
+  await page.waitForTimeout(350);
   const sw = page.locator('#prefs [data-pref]').first();
   if (await sw.count()) {
     const before = await sw.getAttribute('class');
@@ -339,7 +357,11 @@ console.log('\n10. "Show me the walkthrough again" must not skip to the last pag
      already in. */
   const { ctx, page, errors } = await open({});
   await page.waitForTimeout(700);
-  await page.click('[data-tab="help"]').catch(() => {});
+  await page.click('[data-tab="settings"]').catch(() => {});
+  /* v1.68.0 the full guide is at the foot of How to play, on Profile. */
+  await page.click('#subSeg [data-sub="profile"]').catch(() => {});
+  await page.click('#pfOpt [data-ps="how"]').catch(() => {}); await page.waitForTimeout(350);
+  await page.evaluate(() => { const d = document.querySelector('#howTo'); if (d) d.open = true; });
   await page.waitForTimeout(200);
   await page.click('#hpReplay', { force: true }).catch(() => {});
   await page.waitForTimeout(300);
@@ -744,7 +766,7 @@ console.log('\n16. The two Standings tables must not borrow each other\'s histor
     top: (document.querySelector('#board .row .pts b') || {}).textContent || '',
     arrows: document.querySelectorAll('#board .row .arrow').length,
     lead: (document.querySelector('#board .leadtag') || {}).textContent || '',
-    /* Seals, not svgs: since v1.44.9 a perfect week also draws a trophy
+    /* Seals, not svgs: since v1.46.1 a perfect week also draws a trophy
        in the same svg, and this fixture's picks make several players
        perfect. Count the 1ST/2ND seals themselves. */
     seals: [...document.querySelectorAll('#board .row svg text')].filter(t => /^(1ST|2ND)$/.test(t.textContent.trim())).length,
@@ -999,6 +1021,11 @@ console.log('\n18. The alerts panel is five switches and nothing else');
   await page.waitForTimeout(1500);
   await page.click('.tab[data-tab="settings"]');
   await page.waitForTimeout(400);
+  /* v1.64.0: Profile, then the Reminders row opens the switches. */
+  await page.click('#subSeg [data-sub="profile"]').catch(() => {});
+  await page.waitForTimeout(150);
+  await page.click('#pfOpt [data-ps="rem"]').catch(() => {});
+  await page.waitForTimeout(350);
 
   const states = () => page.evaluate(() =>
     [...document.querySelectorAll('#prefs [data-pref]')].map(b => b.classList.contains('on')));
@@ -1018,8 +1045,10 @@ console.log('\n18. The alerts panel is five switches and nothing else');
      player could press. A stray button here is how both removed controls
      got in. */
   const strays = await page.evaluate(() => {
-    const box = document.querySelector('#prefs').closest('.opt');
-    return [...box.querySelectorAll('button')].filter(b => !b.hasAttribute('data-pref')).length;
+    /* v1.64.0: the panel is the Reminders sheet; its Done pill is the one
+       other control it is meant to have. */
+    const box = document.querySelector('#prefs').closest('.psheet') || document.querySelector('#prefs').closest('.opt');
+    return [...box.querySelectorAll('button')].filter(b => !b.hasAttribute('data-pref') && !b.classList.contains('ps-done')).length;
   });
   ok('no other pressable control shares the panel', strays === 0, `${strays} extra`);
 
@@ -1257,12 +1286,16 @@ console.log('\n20. Help must say what was actually agreed');
   await page.request.post(BASE + '/__plan', { data: {} });
   await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1500);
-  await page.click('.tab[data-tab="help"]');
-  await page.waitForTimeout(350);
-  const txt = await page.evaluate(() => document.querySelector('#v-help').innerText);
+  await page.click('.tab[data-tab="settings"]');
+  await page.click('#subSeg [data-sub="profile"]').catch(() => {});   // v1.68.0 How to play is on Profile
+  await page.click('#pfOpt [data-ps="how"]').catch(() => {}); await page.waitForTimeout(350);
+  /* v1.74.0 the old full guide is gone: the answers are the guide now. The first
+     answer draws the pay table, so open it before reading every answer's words. */
+  await page.click('#psFaq [data-psa="0"]').catch(() => {}); await page.waitForTimeout(350);
+  const txt = await page.evaluate(() => ['#psSteps', '#psFaq', '#psAnsB'].map(q => (document.querySelector(q) || {}).textContent || '').join(' ').replace(/\s+/g, ' '));
 
-  for (const s of ['select your team', 'pays 16 points', 'pays 1 point',
-                   'Monday Night Football', 'grid view then opens'])
+  for (const s of ['Rank 1 is your surest pick, 16 points', '16 points', '1 point', 'straight-up winners',
+                   "Monday night's total", 'The Grid shows everyone', 'Show me the walkthrough again'])
     ok(`Help says "${s}"`, txt.includes(s));
 
   /* Every payout figure carries its unit. "pays 16" on its own was the
@@ -1812,8 +1845,10 @@ console.log('\n27. A full progress bar must mean done, never "still working" (~1
              text:  a ? a.textContent.replace(/\s+/g, ' ').trim() : '' };
   });
   ok('the code-accepted panel is showing', accepted.shown === true);
-  ok('and it promises the wait is a one-off',
-     /only happens once/i.test(accepted.text), accepted.text.slice(0, 120));
+  /* v1.61.0: Lee cut the "Downloading all 18 weeks... only happens once"
+     sentence. The panel now says the one thing that is certain. */
+  ok('and it says only that the code was accepted',
+     accepted.text === 'Code accepted.', accepted.text.slice(0, 120));
 
   ok('no errors', errors.length === 0, errors[0] || '');
   await ctx.close();
@@ -2818,15 +2853,21 @@ console.log('\n38. A player with no push token must be told, in the app');
   const sw = await page.evaluate(() => ({
     inert: document.getElementById('prefs').classList.contains('inert'),
     note: (document.querySelector('#alertfix .prefs-dead') || {}).innerText || '',
+    box: (document.querySelector('#alertfix .notice') || {}).innerText || '',
     tappable: !document.querySelector('.pref[disabled]') }));
   ok('and the preference switches are visibly inert', sw.inert === true);
-  ok('and something says why they cannot help',
-     /cannot turn alerts on|permission on your phone/i.test(sw.note), sw.note);
+  /* v1.74.0 (Lee): just the red box. It says alerts are off and offers the fix;
+     the grey note under it is gone. */
+  ok('and the red box says alerts are off, with no note under it',
+     /Alerts are off/i.test(sw.box) && sw.note === '', JSON.stringify([sw.box.slice(0, 40), sw.note]));
   ok('but they are still tappable, for setting up before turning alerts on',
      sw.tappable === true);
 
   /* THE HEALTH CHECK IS A NETWORK CALL. Firing it on every render would
      put a getToken() round trip behind every preference toggle. */
+  /* v1.64.0 the switches live in the Reminders sheet on Profile. */
+  await page.click('#subSeg [data-sub="profile"]').catch(() => {}); await page.waitForTimeout(200);
+  await page.click('#pfOpt [data-ps="rem"]'); await page.waitForTimeout(300);
   const before = await page.evaluate(() => window.__ps.calls('alertsHealthy'));
   await page.click('.pref[data-pref="open"]');
   await page.waitForTimeout(300);
@@ -3183,7 +3224,7 @@ console.log('\n43d. How the app is used, and nothing about who used it');
      !/u_[0-9a-f]{8}/.test(flat) && !/@/.test(flat), flat.slice(0, 160));
   ok('its keys are only the ones the security rule permits',
      Object.keys(r).every(k =>
-       ['id', 'mode', 'started', 'visibleMs', 'tabs', 'taps', 'wk'].includes(k)),
+       ['id', 'mode', 'started', 'visibleMs', 'tabs', 'wk'].includes(k)),
      Object.keys(r).join());
 
   /* ---- THE TIMINGS ---- */
@@ -3240,76 +3281,6 @@ console.log('\n43d. How the app is used, and nothing about who used it');
   await wake();
   ok('no page errors', errors.length === 0, errors[0] || '');
   await ctx.close();
-}
-
-console.log('\n43d2. v1.44.10 the boxes at the foot of Picks are counted, and nothing else is');
-{
-  /* WHY. Lee (Dec 2 2026) wants to know which of the boxes at the foot of
-     Picks players actually tap before they are redesigned. One count per
-     box per session, anonymous like the rest of the row. A box that opens
-     Standings must be told apart from a tap on the Standings tab, so the
-     tab is tapped too and must leave the count alone. */
-  const DAY = 864e5, WEEK = 7 * DAY, MIN = 60e3;
-  const at = (w, off) => new Date(Date.now() - ((w - 1) * WEEK + off)).toISOString();
-  const SUN = 3 * DAY + 61200000 + 260 * MIN;
-  const hide = p => p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
-  const last = p => p.evaluate(() => (window.__usage || []).slice(-1)[0] || null);
-  {
-    const { ctx, page, errors } = await open({ startISO: at(6, SUN), playerCount: 12 });
-    await page.waitForTimeout(600);
-    ok('the boxes are showing (week underway, picks done)', await page.evaluate(() => document.querySelectorAll('#c3row [data-c3]').length === 3
-       && !!document.querySelector('#c3row [data-c3="games"]')), await page.evaluate(() => document.getElementById('c3row').innerText));
-    await page.click('[data-c3="pts"]'); await page.waitForTimeout(450);
-    ok('a box still does its job: points opens its sheet', await page.evaluate(() => !document.getElementById('infoSheet').hidden));
-    await page.click('#infoX', { timeout: 1500 }).catch(() => {}); await page.waitForTimeout(400);
-    await page.click('[data-c3="pts"]'); await page.waitForTimeout(450); await page.click('#infoX', { timeout: 1500 }).catch(() => {}); await page.waitForTimeout(400);
-    await page.click('[data-c3="games"]'); await page.waitForTimeout(450); await page.click('#infoX', { timeout: 1500 }).catch(() => {}); await page.waitForTimeout(400);
-    await page.click('[data-c3="stand"]'); await page.waitForTimeout(700);
-    ok('the place box still opens Standings', await page.evaluate(() => document.querySelector('.tab[data-tab="standings"]').getAttribute('aria-selected') === 'true'));
-    await page.waitForTimeout(500);
-    await page.click('[data-tab="picks"]'); await page.waitForTimeout(300);
-    await page.click('[data-tab="standings"]'); await page.waitForTimeout(300);   // the TAB, not the box
-    await hide(page); await page.waitForTimeout(300);
-    const r = await last(page) || {};
-    ok('v1.44.10 each box is counted on its own: points twice, games once, place once', JSON.stringify(r.taps) === JSON.stringify({ pts: 2, stand: 1, games: 1, finish: 0 }), JSON.stringify(r.taps));
-    ok('v1.44.10 tapping the Standings TAB does not count as a tap on the place box', r.taps && r.taps.stand === 1, JSON.stringify(r.taps));
-    ok('v1.44.10 the taps are only the four known boxes', Object.keys(r.taps || {}).sort().join() === 'finish,games,pts,stand', Object.keys(r.taps || {}).join());
-    ok('v1.44.10 the row with taps still carries no uid, name or email', !('uid' in r) && !/u_[0-9a-f]{8}|@/.test(JSON.stringify(r)), JSON.stringify(r).slice(0, 160));
-    ok('v1.44.10 time after the place box lands on Standings', (r.tabs || {}).standings > 0, JSON.stringify(r.tabs));
-    ok('no page errors', errors.length === 0, errors[0] || '');
-    await ctx.close();
-  }
-  {
-    const { ctx, page, errors } = await open({ startISO: at(6, SUN), playerCount: 12, myPickCount: 10 });
-    await page.waitForTimeout(600);
-    ok('picks unfinished: the red finish box shows instead of games', await page.evaluate(() => !!document.querySelector('#c3row [data-c3="finish"]')));
-    await page.click('[data-c3="finish"]'); await page.waitForTimeout(900);
-    await hide(page); await page.waitForTimeout(300);
-    const r = await last(page) || {};
-    ok('v1.44.10 the finish box is counted too', r.taps && r.taps.finish === 1 && r.taps.pts === 0, JSON.stringify(r.taps));
-    ok('no page errors', errors.length === 0, errors[0] || '');
-    await ctx.close();
-  }
-  {
-    /* Nothing tapped: the row still goes out, with every box at zero. */
-    const { ctx, page, errors } = await open({ startISO: at(6, SUN), playerCount: 12 });
-    await page.waitForTimeout(1200); await hide(page); await page.waitForTimeout(300);
-    const r = await last(page) || {};
-    ok('v1.44.10 a session with no taps sends every box at zero', JSON.stringify(r.taps) === JSON.stringify({ pts: 0, stand: 0, games: 0, finish: 0 }), JSON.stringify(r.taps));
-    /* A broken counter must never stop a box working. */
-    await page.evaluate(() => { const s = document.createElement('div'); s.dataset.c3 = 'toString'; s.className = 'cellbtn'; document.getElementById('c3row').append(s); s.click(); s.remove(); });
-    await page.waitForTimeout(400);
-    /* An unknown name falls through to the info sheet (unchanged behaviour); close it. */
-    if (await page.evaluate(() => !document.getElementById('infoSheet').hidden)) { await page.click('#infoX').catch(() => {}); await page.waitForTimeout(400); }
-    await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); document.dispatchEvent(new Event('visibilitychange')); });
-    await page.click('[data-c3="games"]'); await page.waitForTimeout(450);
-    ok('v1.44.10 an unknown box name is ignored, and the real box still opens', await page.evaluate(() => !document.getElementById('infoSheet').hidden));
-    await page.click('#infoX', { timeout: 1500 }).catch(() => {}); await page.waitForTimeout(300); await hide(page); await page.waitForTimeout(300);
-    const r2 = await last(page) || {};
-    ok('v1.44.10 the unknown name was never added', Object.keys(r2.taps || {}).sort().join() === 'finish,games,pts,stand' && r2.taps.games === 1, JSON.stringify(r2.taps));
-    ok('no page errors', errors.length === 0, errors[0] || '');
-    await ctx.close();
-  }
 }
 
 console.log('\n43e. A failed usage write must never reach a player');
@@ -5485,12 +5456,17 @@ console.log('\n57. The archive is a Settings section, not a sixth tab');
   };
   const look = async page => {
     await page.click('[data-tab="settings"]').catch(() => {});
-    await page.waitForTimeout(500);
-    return page.evaluate(() => {
+    /* v1.68.0: the Help tab is gone; Profile shows a Past seasons row
+       when there is an archive, and the row opens it in a sheet. */
+    await page.click('#subSeg [data-sub="profile"]').catch(() => {});
+    await page.waitForTimeout(400);
+    const rowShown = await page.evaluate(() => { const r = document.getElementById('pfArchRow'); return !!r && r.getBoundingClientRect().height > 0; });
+    if (rowShown) { await page.click('#pfArchRow'); await page.waitForTimeout(450); }
+    return page.evaluate(rowShown => {
       const box = document.getElementById('archOpt');
       const opts = [...document.querySelectorAll('#v-settings .opt')];
       return {
-        tabs: document.querySelectorAll('.tabs .tab').length,
+        tabs: document.querySelectorAll('#grow .tab').length,   // v1.75.0 the tabs live in the glass bar
         archTab: document.querySelectorAll('[data-tab="archive"]').length,
         archView: !!document.getElementById('v-archive'),
         box: !!box,
@@ -5502,7 +5478,14 @@ console.log('\n57. The archive is a Settings section, not a sixth tab');
            section nobody can see. Measured height is what a player
            actually gets. */
         tall: !!box && Math.round(box.getBoundingClientRect().height),
-        first: !!box && opts[0] === box,
+        /* How to play (the old Help tab, v1.45.0) sits above it, closed.
+           The archive is still the first real section after that. */
+        /* v1.48.0: the Owner and Start a league sections come first in
+           the page but are hidden and empty for a player, so they are
+           not sections a player has. Shown, they WOULD count, and this
+           check would rightly fail for a player. v1.54.0: the
+           commissioner ticket (#tkOpt) is the same kind of section. */
+        first: rowShown,
         label: (document.querySelector('#archBody .arch-head h2') || {}).textContent || '',
         rows: document.querySelectorAll('#archBody .row').length,
         xss: !!window.__xss,
@@ -5515,18 +5498,18 @@ console.log('\n57. The archive is a Settings section, not a sixth tab');
           const b = getComputedStyle(f.closest('.opt')).backgroundColor;
           return a === b ? 'same' : 'different'; })(),
       };
-    });
+    }, rowShown);
   };
 
   const pub = await open({ playerCount: 6, weeks: 2, archive: ARCH });
   const p = await look(pub.page);
   ok('there is no Archive tab any more', p.archTab === 0);
   ok('and no #v-archive view to switch to', p.archView === false);
-  ok('the tab row is a fixed five', p.tabs === 5, String(p.tabs));
+  ok('the tab row is a fixed four (Help folded into Settings in v1.45.0)', p.tabs === 4, String(p.tabs));
   ok('the archive is a Settings section', p.box === true);
   ok('shown when the pool says public', p.shown === true);
   ok('and it takes up real space on the screen', p.tall > 200, String(p.tall));
-  ok('and it is the FIRST section, above Scoring', p.first === true, String(p.first));
+  ok('Profile shows a Past seasons row that opens it', p.first === true, String(p.first));
   ok('it renders the archived pool', /Preseason 2026/.test(p.label), p.label);
   ok('with its final standings', p.rows === 2, String(p.rows));
   ok('the closing note is not invisible on the section background',
@@ -5541,7 +5524,7 @@ console.log('\n57. The archive is a Settings section, not a sixth tab');
   /* EVERY TAB STILL WORKS. The view list that drives tab switching
      named 'archive'; left in place it looks up a null and throws on the
      press, which is a failure that boot cannot show. */
-  for (const t of ['picks', 'grid', 'standings', 'help', 'settings']) {
+  for (const t of ['picks', 'grid', 'standings', 'settings']) {
     await pub.page.click(`[data-tab="${t}"]`).catch(() => {});
     await pub.page.waitForTimeout(220);
   }
@@ -5555,7 +5538,7 @@ console.log('\n57. The archive is a Settings section, not a sixth tab');
     const h = await open({ playerCount: 6, weeks: 2, archive: { ...ARCH, state: st } });
     const r = await look(h.page);
     ok(`hidden when the pool says ${st}`,
-       r.shown === false && r.tall === 0, JSON.stringify([r.shown, r.tall]));
+       r.shown === false && r.tall === 0 && r.first === false, JSON.stringify([r.shown, r.tall, r.first]));
     ok(`and Settings itself still renders with a ${st} archive`,
        (await h.page.locator('#v-settings .opt').count()) >= 4);
     ok(`no page errors with a ${st} archive`, h.errors.length === 0, h.errors[0]);
@@ -5566,8 +5549,8 @@ console.log('\n57. The archive is a Settings section, not a sixth tab');
   const none = await open({ playerCount: 6, weeks: 2 });
   const n = await look(none.page);
   ok('hidden when there is no archive',
-     n.shown === false && n.tall === 0, JSON.stringify([n.shown, n.tall]));
-  ok('and the tab row is still five', n.tabs === 5, String(n.tabs));
+     n.shown === false && n.tall === 0 && n.first === false, JSON.stringify([n.shown, n.tall, n.first]));
+  ok('and the tab row is still four', n.tabs === 4, String(n.tabs));
   ok('no page errors without an archive', none.errors.length === 0, none.errors[0]);
   await none.ctx.close();
 }

@@ -2,6 +2,7 @@
    Runs the real module against a fake KV whose consistency we control. */
 import worker from '/tmp/auth.mjs';
 import fs from 'node:fs';
+import { makeCodes } from './codes-fake.mjs';
 
 const KEY = fs.readFileSync('/tmp/test_key.pem', 'utf8');
 const SA = JSON.stringify({ client_email: 'sa@test.iam.gserviceaccount.com', private_key: KEY });
@@ -32,9 +33,9 @@ function makeKV() {
   };
 }
 
-let PINS, SESSIONS;
+let PINS, SESSIONS, CODES = makeCodes();
 const env = () => ({
-  PINS, SESSIONS, SA_JSON: SA,
+  PINS, SESSIONS, CODES, SA_JSON: SA,
   RESEND_KEY: 'test', FROM_EMAIL: 'a@b.com', APP_ORIGIN: 'https://x.com',
 });
 
@@ -48,7 +49,7 @@ const ok = (name, cond, extra = '') => {
   if (cond) { pass++; console.log('  PASS  ' + name); }
   else { fail++; console.log('  FAIL  ' + name + (extra ? '  -> ' + extra : '')); }
 };
-const reset = () => { PINS = makeKV(); SESSIONS = makeKV(); sent = []; resendFails = false; };
+const reset = () => { PINS = makeKV(); SESSIONS = makeKV(); CODES = makeCodes(); sent = []; resendFails = false; };
 
 const EMAIL = 'anconalee@yahoo.com';
 
@@ -90,7 +91,11 @@ reset();
     call('/api/verify-code', { email: EMAIL, code: pin }),
     call('/api/verify-code', { email: EMAIL, code: pin }),
   ]);
-  ok('both concurrent submits succeed', a.status === 200 && b.status === 200,
+  /* v1.52.0: a code is used up on its first right use. Two submits racing
+     each other must produce exactly ONE session; the loser is told the code
+     was used, and the app (already signed in by the winner) ignores it. */
+  const wins = [a, b].filter(r => r.status === 200).length;
+  ok('exactly one of two concurrent submits succeeds', wins === 1,
      a.status + '/' + b.status);
 }
 
@@ -107,24 +112,14 @@ reset();
 
   for (let i = 0; i < 4; i++) await call('/api/verify-code', { email: EMAIL, code: bad });
   const locked = await call('/api/verify-code', { email: EMAIL, code: bad });
-  ok('locks out after 5 wrong tries', locked.status === 429, String(locked.status));
-  /* A CORRECT code is always honoured, even while the address is locked.
-
-     This assertion used to demand the opposite, and the behaviour it was
-     protecting was an account-lockout hole: the counter was checked before
-     the code was compared, and only a successful sign-in cleared it — so
-     five wrong guesses aimed at someone else's address locked the real
-     owner out, and because they could never reach the success branch, no
-     correct code could ever unlock it. One request every fourteen minutes
-     held it open indefinitely, for about a hundred requests a day.
-
-     A correct PIN proves inbox access, which is the entire authentication
-     factor here; refusing it protects nobody. The counters still stop
-     GUESSING — asserted directly above — and the atomic rate limiter is
-     what stops a flood. */
+  ok('the 5th wrong try reports no tries left', locked.status === 400, String(locked.status));
+  /* v1.52.0: five wrong tries KILL the code instead of locking the address.
+     The old lock let a stranger shut the real owner out; now the owner just
+     asks for a new code. The old code is refused even though it is right. */
   const rightCode = await call('/api/verify-code', { email: EMAIL, code: real });
-  ok('but the RIGHT code still works — a lockout must not deadlock its owner',
-     rightCode.status === 200, String(rightCode.status));
+  const rd = await rightCode.json();
+  ok('the right code is refused once 5 wrong tries killed it',
+     rightCode.status === 400 && rd.error === 'code_dead', JSON.stringify(rd));
 }
 
 console.log('\n5. A correct code clears the failure counter');
@@ -184,7 +179,9 @@ reset();
     body: JSON.stringify({ email: EMAIL, code: '123456' }),
   }), broken);
   const t = await r.text();
-  ok('an internal error returns a bare 500', r.status === 500, String(r.status));
+  // v1.52.0: anything failing before the code is checked answers "try again"
+  // (503) rather than falling back to some other way of accepting the code.
+  ok('an internal error is refused with a bare 503 try_again', r.status === 503, String(r.status));
   ok('and leaks no stack or message', !/stack|at |\.js:/i.test(t), t.slice(0, 200));
 }
 

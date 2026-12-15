@@ -211,13 +211,26 @@ console.log('\n6. Every tab opens at the top');
 if (want(6)) {
   const { ctx, page, errors } = await open({ startISO: sunLive(1), weeks: 3, gamesPerWeek: 16, playerCount: 30 });
   let bad = [];
-  for (const [from, to] of [['picks', 'standings'], ['standings', 'grid'], ['grid', 'help'], ['help', 'picks'], ['picks', 'settings']]) {
+  for (const [from, to] of [['picks', 'standings'], ['standings', 'grid'], ['grid', 'settings'], ['settings', 'picks'], ['picks', 'settings']]) {
     await tab(page, from); await page.waitForTimeout(250);
     await page.evaluate(() => window.scrollTo(0, 1400)); await page.waitForTimeout(150);
     await tab(page, to); await page.waitForTimeout(250);
+    /* v1.50.1: with games live (this fixture), Picks opens at the first
+       live game instead of the top. So the check there is "at the live
+       game, not left wherever the last tab was". openlive.ui.test.mjs
+       covers that feature in full. */
+    if (to === 'picks') {
+      const at = await page.evaluate(() => {
+        const ids = [...document.querySelectorAll('#gridBody th.gm')].filter(t => t.querySelector('.st.live')).map(t => t.dataset.game);
+        const top = document.querySelector('.topbar').getBoundingClientRect().bottom;
+        const tops = ids.map(id => document.querySelector(`#slate .card[data-game="${id}"]`)).filter(Boolean).map(c => c.getBoundingClientRect().top);
+        return tops.length ? Math.round(Math.min(...tops) - top) : null; });
+      if (at == null || at < 0 || at > 30) bad.push(`${from}->${to}: first live card ${at}px under the header`);
+      continue;
+    }
     const y = await page.evaluate(() => scrollY); if (y !== 0) bad.push(`${from}->${to} at ${y}`);
   }
-  ok('switching tabs always lands at the top', bad.length === 0, bad.join(', '));
+  ok('switching tabs lands at the top (Picks: at the first live game)', bad.length === 0, bad.join(', '));
   ok('no page errors', errors.length === 0, errors[0] || '');
   await ctx.close();
 }
@@ -237,7 +250,7 @@ if (want(7)) {
   ok('your own row is never tagged', by.ME && !by.ME.tags.length && !by.ME.rv && !by.ME.ht);
   ok('a removed player in your list is ignored, not counted against your two',
     await page.evaluate(() => { document.getElementById('rvBtn').click(); return true; })
-    && (await page.waitForTimeout(300), /Pick my rival/.test(await page.textContent('#infoBody'))));
+    && (await page.waitForTimeout(300), /Pick another rival/.test(await page.textContent('#infoBody'))));   // v1.77.0 Your rivals: one left, so "Pick another rival"
   await page.click('#infoX'); await page.waitForTimeout(250);
   ok('the edge is blue for a rival, red for a hunter', /111, 160, 255/.test(by.u_2.edge) && /228, 86, 74/.test(by.u_3.edge), by.u_2.edge + ' ' + by.u_3.edge);
   ok('no "Hunting you" bar above the table', await page.evaluate(() => !document.querySelector('#v-standings .bar')));
@@ -282,8 +295,10 @@ if (want(8)) {
   const { ctx, page, errors } = await open({ startISO: sunLive(1), weeks: 3, gamesPerWeek: 14, playerCount: 8, rivals: { u_3: ['u_0'] } });
   await tab(page, 'standings'); await page.waitForTimeout(400);
   await page.click('#rvBtn'); await page.waitForTimeout(400);
-  const help = await page.evaluate(() => ({ t: document.getElementById('infoTitle').textContent, n: document.querySelectorAll('#infoSheet .rvqa>div').length, cta: !!document.querySelector('[data-rvgo="pick"]') }));
-  ok('+ Rival opens How rivals work, six answers, then Pick my rival', help.t === 'How rivals work' && help.n === 6 && help.cta, JSON.stringify(help));
+  /* v1.77.0 (Lee, Dec 3 2026): the rivals sheet is Your rivals now: the
+     record (none yet), Pick my rival, and three short facts. */
+  const help = await page.evaluate(() => ({ t: document.getElementById('infoTitle').textContent, n: document.querySelectorAll('#infoSheet .rvfacts li').length, cta: !!document.querySelector('[data-rvgo="pick"]') && /Pick my rival/.test(document.querySelector('[data-rvgo="pick"]').textContent) }));
+  ok('+ Rival opens Rivals: three facts, then Pick my rival', help.t === 'Rivals' && help.n === 3 && help.cta, JSON.stringify(help));
   await page.click('[data-rvgo="pick"]'); await page.waitForTimeout(400);
   ok('Pick my rival closes the sheet and shows a + Rival on every other player',
     await page.evaluate(() => document.getElementById('infoSheet').hidden && document.querySelectorAll('#board [data-rvmk]').length === document.querySelectorAll('#board .row').length - 1));
@@ -497,11 +512,24 @@ if (want(13)) {
   const p2 = await ctx.newPage(); await p2.route('**/*', r => r.request().url().startsWith(BASE) ? r.continue() : r.abort());
   await p2.goto(BASE + '/', { waitUntil: 'domcontentloaded' }); await p2.waitForTimeout(4200);
   ok('it does not pop up a second time', await p2.evaluate(() => document.getElementById('wrapOv').hidden));
-  ok('it is one tap away in the week\'s points box', await p2.evaluate(() => { document.querySelector('.wk[data-wk="1"]').click(); return true; })
-    && (await p2.waitForTimeout(1500), await p2.evaluate(() => { document.querySelector('[data-c3="pts"]').click(); return true; }))
-    && (await p2.waitForTimeout(500), !!(await p2.$('#infoSheet [data-wrap="1"]'))));
-  await p2.click('#infoSheet [data-wrap="1"]'); await p2.waitForTimeout(1500);
-  ok('and opens the same paper from there', (await readWrap(p2)).open && (await readWrap(p2)).box[0] === String(O.pts));
+  /* v1.86.2 Fable (Dec 9): the old check here clicked the week's points box
+     with code. That box has been hidden since the v1.75.0 glass bar, so no
+     person could tap it, and the paper said "Find it any time under the Week
+     box". A check that taps what nobody can see proves nothing. Until there is
+     a real place to reopen a Wrap, the paper must promise none. */
+  ok('nothing under the paper promises a place to find it again', await page.evaluate(() =>
+    !document.getElementById('wrapLater') && !/find it any time|under the week/i.test(document.getElementById('wrapOv').innerText)));
+  {
+    const f = await page.evaluate(() => {
+      document.getElementById('wrapOv').hidden = false;
+      const s = document.querySelector('#wrapCard .stub'), cs = getComputedStyle(s), b = getComputedStyle(s, '::before'), a = getComputedStyle(s, '::after');
+      return { t: cs.transform, ov: cs.overflow, br: cs.borderTopLeftRadius, kids: [...s.querySelectorAll('*')].map(e => getComputedStyle(e).transform).filter(x => x !== 'none'),
+        bl: b.left, al: a.right, top: b.top, atop: a.top, sw: s.offsetWidth, cw: document.getElementById('wrapCard').clientWidth };
+    });
+    ok('the Week winner strip at the foot is level, not slanted like the join ticket', f.t === 'none' && f.kids.length === 0, JSON.stringify(f));
+    ok('its two holes show whole, one on each edge at the fold', f.ov === 'visible' && f.br === '0px' && f.bl === '-7px' && f.al === '-7px' && f.top === '-8px' && f.atop === '-8px', JSON.stringify(f));
+    ok('the strip runs the full width of the paper', f.sw === f.cw && f.cw > 0, JSON.stringify(f));
+  }
   ok('no page errors', errors.length === 0, errors[0] || '');
   await ctx.close();
 }
@@ -715,9 +743,10 @@ if (want(21)) {
   await page.waitForTimeout(500);
   const cap = await page.evaluate(() => (document.querySelector('.tbstrip') || {}).textContent || '');
   const c1 = cap.replace(/\s+/g, ' ').trim();
-  ok('the Grid says they finished tied, and who was closest without going over',
-     /finished the week tied with \d+ points each/.test(c1) && /tiebreaker was the .+ game total points/.test(c1)
-       && c1.includes(`${level[1].name} was closest without going over`), c1);
+  /* v1.77.0 Lee: "way too many words". Two lines: the game and its total,
+     then who won the tie and why. */
+  ok('the Grid says who won the tie, and that they were closest without going over',
+     /^Tiebreaker .+ · \d+ points /.test(c1) && c1.includes(`${level[1].name} wins the tie. Guessed `) && /closest without going over\.$/.test(c1), c1);
   ok('and never says "level"', !/\blevel\b/i.test(c1), c1);
   ok('no page errors', errors.length === 0, errors[0] || '');
   await ctx.close();
@@ -935,9 +964,91 @@ if (want(24)) {
   await C.ctx.close();
 }
 
-console.log('\n25. Level on points AND on the tiebreaker: one shared place, on every screen');
+console.log('\n25. Help is now How to play, inside Settings');
 if (want(25)) {
-  /* v1.44.8 Found by the planted pair in the test pool (Test Quarters and
+  const plan = { startISO: new Date(Date.now() + 2 * D).toISOString(), weeks: 2, gamesPerWeek: 16, playerCount: 8 };
+  const A = await open(plan, { wait: 2500 });
+  const t = await A.page.evaluate(() => ({
+    tabs: [...document.querySelectorAll('#grow .tab')].map(b => b.dataset.tab),   // v1.75.0 the tabs live in the glass bar
+    helpTab: !!document.querySelector('[data-tab="help"]'), oldView: !!document.getElementById('v-help') }));
+  ok('four tabs: Picks, Grid, Standings, Settings', JSON.stringify(t.tabs) === '["picks","grid","standings","settings"]', JSON.stringify(t.tabs));
+  ok('no Help tab and no old Help view left behind', !t.helpTab && !t.oldView, JSON.stringify(t));
+  await tab(A.page, 'settings'); await A.page.waitForTimeout(300);
+  /* v1.68.0: no Help sub tab; How to play is a row on Profile, and the
+     full guide is the last thing in its sheet, closed. */
+  ok('no Help sub tab', !(await A.page.$('#subSeg [data-sub="help"]')));
+  await A.page.click('#subSeg [data-sub="profile"]'); await A.page.waitForTimeout(200);
+  await A.page.click('#pfOpt [data-ps="how"]'); await A.page.waitForTimeout(350);
+  /* v1.74.0 the old full guide is gone: the questions are the guide, each answer
+     in its own boxes, and "Show me the walkthrough again" is the last row. */
+  const c = await A.page.evaluate(() => ({ guide: !!document.getElementById('howTo'),
+    last: (document.querySelector('#psFaq') || {}).lastElementChild && document.querySelector('#psFaq').lastElementChild.id }));
+  ok('no old full guide; the questions end with the walkthrough row', !c.guide && c.last === 'hpReplay', JSON.stringify(c));
+  await A.page.click('#psFaq [data-psa="0"]'); await A.page.waitForTimeout(350);
+  const o = await A.page.evaluate(() => {
+    const a = document.querySelector('#psAnsB .faq-a:not([hidden])'), box = a && a.querySelector('.ans-box'), sheet = getComputedStyle(document.getElementById('psAns')).backgroundColor;
+    const cell = document.querySelector('#payTable .hp-cell');
+    return { pays: document.querySelectorAll('#payTable .hp-cell').length, box: box && getComputedStyle(box).backgroundColor, sheet,
+      cell: cell && getComputedStyle(cell).backgroundColor, sw: document.documentElement.scrollWidth, vw: innerWidth,
+      txt: document.getElementById('psAnsB').textContent.replace(/\s+/g, ' ') };
+  });
+  ok('the pay table is filled for the week (16 games, 16 rows)', o.pays === 16, String(o.pays));
+  ok('each answer box stands out from the sheet', o.box && o.box !== o.sheet, `${o.box} on ${o.sheet}`);
+  ok('the pay table cells stand out from their box', o.cell && o.cell !== o.box, `${o.cell} on ${o.box}`);
+  ok('no sideways scroll with it open', o.sw <= o.vw, `${o.sw} ${o.vw}`);
+  ok('Reminders advice says where the switches are (Profile, then Reminders)', /under Profile, then Reminders/.test(o.txt));
+  await A.page.click('#psAns .ps-done'); await A.page.waitForTimeout(350);
+  await A.page.click('#hpReplay', { timeout: 3000 }).catch(() => {}); await A.page.waitForTimeout(500);
+  ok('"Show me the walkthrough again" still opens the walkthrough', await A.page.evaluate(() => {
+    const ob = document.getElementById('obBody'); return !!ob && ob.offsetParent !== null && ob.innerText.length > 20; }));
+  ok('no page errors', A.errors.length === 0, A.errors[0] || '');
+  await A.ctx.close();
+
+  /* Copy that pointed at the old tab, or at a rule that changed. Read
+     from the served page, so a sentence inside a template that only
+     renders on one screen is still caught. */
+  const B = await open(plan, { wait: 1500 });
+  const src = await B.page.evaluate(async () => (await fetch('/')).text());
+  ok('nothing tells a player to open "the Help tab"', !/Help<\/b> tab|the Help tab|Help tab/i.test(src.replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '')));
+  ok('the walkthrough points to the rules under League, then Profile, then How to play', /under <b>League<\/b>, then <b>Profile<\/b>, then <b>How to play<\/b>/.test(src));
+  ok('badges no longer promise a shared seal on a tie', !/you both take one/.test(src.replace(/<!--[\s\S]*?-->/g, '')));
+  /* v1.74.0 the Weekly ties answer carries the rule now (the old guide is gone) */
+  ok('they say the tiebreaker decides it, in the rules\' own words', /Tied on points\? Closest to the final game's total without going over wins\./.test(src));
+  await B.ctx.close();
+
+  /* USAGE: time with How to play open is still counted as help, so the
+     Tuesday report keeps answering whether anybody reads the rules. */
+  const C = await open(plan, { wait: 1500 });
+  await tab(C.page, 'settings');
+  await C.page.click('#subSeg [data-sub="profile"]'); await C.page.waitForTimeout(100);
+  await C.page.click('#pfOpt [data-ps="how"]'); await C.page.waitForTimeout(1500);
+  await C.page.click('#psHow .ps-done'); await C.page.waitForTimeout(1200);   // the tabs wait behind an open sheet; then a while on Profile
+  await tab(C.page, 'picks'); await C.page.waitForTimeout(300);
+  await tab(C.page, 'settings'); await C.page.waitForTimeout(900);
+  await C.page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange')); });
+  await C.page.waitForTimeout(300);
+  const rows = await C.page.evaluate(() => (window.__usage || []).slice());
+  const tb = (rows[rows.length - 1] || {}).tabs || {};
+  ok('time spent reading How to play is recorded as help', (tb.help || 0) >= 1300, JSON.stringify(tb));
+  /* v1.68.0 leaving the tab closes the sheet, so coming back is Settings time. */
+  ok('closing the sheet ends the help time: coming back counts as Settings', (tb.settings || 0) >= 1500 && (tb.help || 0) < 2300, JSON.stringify(tb));
+  ok('and the usage row still carries only the five known tab keys', Object.keys(tb).every(k => ['picks', 'grid', 'standings', 'help', 'settings'].includes(k)), JSON.stringify(tb));
+  await C.ctx.close();
+
+  /* The smallest phone: four tabs fit, each a real touch target. */
+  const N = await open(plan, { wait: 1500, w: 320, h: 640 });
+  const n = await N.page.evaluate(() => ({ sw: document.documentElement.scrollWidth, vw: innerWidth,
+    hs: [...document.querySelectorAll('.tabs .tab')].map(b => Math.round(b.getBoundingClientRect().height)),
+    right: Math.max(...[...document.querySelectorAll('.tabs .tab')].map(b => b.getBoundingClientRect().right)) }));
+  ok('at 320px all four tabs fit with no sideways scroll', n.sw <= n.vw && n.right <= n.vw, JSON.stringify(n));
+  ok('every tab is at least 44px tall', n.hs.every(h => h >= 44), JSON.stringify(n.hs));
+  await N.ctx.close();
+}
+
+console.log('\n26. Level on points AND on the tiebreaker: one shared place, on every screen');
+if (want(26)) {
+  /* v1.45.0 Found by the planted pair in the test pool (Test Quarters and
      Test Redzone): same picks, same guess, both 52 points and 31, and the
      Grid numbered them 13 and 14. weekOrder() already shared the place;
      the row numbers ignored it. Built here on a level group: two of them
@@ -1001,9 +1112,9 @@ if (want(25)) {
   await ctx.close();
 }
 
-console.log('\n26. A perfect week gets its trophy even when the scorer did not flag it');
-if (want(26)) {
-  /* v1.44.9 Week 9 2026: two players went 15 of 15 and neither got the
+console.log('\n27. A perfect week gets its trophy even when the scorer did not flag it');
+if (want(27)) {
+  /* v1.46.1 Week 9 2026: two players went 15 of 15 and neither got the
      trophy, because it came only from the scorer's perfectWeeks. Here the
      scorer's record holds each week's correct count but never sets
      `perfect`; the app must see a finished week called in full. */

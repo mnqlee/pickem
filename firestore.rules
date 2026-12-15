@@ -33,6 +33,23 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    /* The whole season's schedule as one document (v1.45.2), kept by
+       score_week.py and import_schedule.py with the admin key. The same
+       data as the games above, so the same read rule; nobody writes it
+       from the app. */
+    match /seasons/{season}/meta/{docId} {
+      allow read:  if signedIn();
+      allow write: if false;
+    }
+
+    /* v1.76.0: each week's scores as one document, kept by worker/live.js
+       and score_week.py with the admin key. The same scores as the game
+       documents above, so the same read rule; nobody writes it from the app. */
+    match /seasons/{season}/live/{wk} {
+      allow read:  if signedIn();
+      allow write: if false;
+    }
+
     /* ---------- JOIN CODES ----------
        code -> poolId, and nothing else. This exists so the pool documents
        themselves do not have to be world-readable.
@@ -50,16 +67,55 @@ service cloud.firestore {
        Knowing a code still gets you in — that is what a code is for — but
        you must now KNOW it. You cannot go looking for one. */
     match /joinCodes/{code} {
-      allow read:  if signedIn();       // one document, by exact code
+      /* GET ONLY, NEVER LIST (v1.46.2).
+         This said `allow read`, and `read` is get AND list. So the
+         comment above was not true: anyone signed in could ask for the
+         whole collection, receive every league's code and pool id, and
+         join any of them. A single lookup by exact code is all the app
+         has ever done (joinPool in firebase-init.js). */
+      /* v1.50.0 (security review, Nov 12 2026): NOBODY READS A JOIN CODE
+         FROM A PHONE ANY MORE, not even one at a time.
+         Since v1.47.0 joining goes through the league desk
+         (worker/league.js), which looks the code up with the admin key
+         and limits how often one person may try. The app itself no
+         longer reads this collection at all. Leaving single lookups
+         open let anyone signed in try codes straight against the
+         database as fast as they liked, past the desk's limit: a way
+         to find leagues by guessing, and to run up the read bill.
+         BEFORE THIS LINE IS EVER PORTED TO LIVE: the live app still
+         looks codes up itself. Ship the desk and the app there first. */
+      allow get:   if signedIn();       // SWITCH-OVER (Dec 2026): the old live page reads codes itself. Back to false once phones have updated.
+      allow list:  if false;
       allow write: if false;            // written by setup_season.py only
+    }
+
+    // ---------- v1.59.0 THE LEAGUES EACH PERSON PLAYS IN ----------
+    // An index the league desk keeps with the admin key (worker/league.js,
+    // leaguesIPlay). Nobody reads or writes it from a phone, not even
+    // their own entries: the app asks the desk, which checks each league
+    // against its membership record before answering.
+    match /plays/{uid}/{rest=**} {
+      allow read, write: if false;
     }
 
     // ---------- POOLS ----------
     match /pools/{poolId} {
       // Members only. Codes are resolved through /joinCodes above.
-      allow read:   if isMember(poolId);
-      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid;
-      allow update, delete: if isOwner(poolId);
+      allow get:    if isMember(poolId);
+      allow list:   if false;
+      /* ONLY THE SERVER WRITES A POOL RECORD (v1.46.2).
+         `create` used to be open to anyone signed in who named themselves
+         owner, and the sign-in Worker gives a token to any address that
+         can receive an email. Nothing in the app ever created a pool this
+         way, but score_week.py and the reminder worker both walk every
+         pool of the season, so a stranger's pool would have been scored
+         and reminded like a real one.
+         `update, delete` used to be open to the owner with no limit on
+         which fields. Fine while the only owner is Lee; not once
+         commissioners exist (season, a paid flag, anything stored here).
+         Pools are created and changed with the admin key only: the
+         setup scripts today, the league desk on the Worker next. */
+      allow create, update, delete: if false;
 
       // ---------- MEMBERS ----------
       match /members/{uid} {
@@ -82,28 +138,50 @@ service cloud.firestore {
            the app shows it next to real people's scores, so a 10KB "name"
            is a griefing tool. `hasOnly` also stops arbitrary junk being
            stashed in a document every member can read. */
-        allow write: if signedIn() && request.auth.uid == uid
-          && request.resource.data.keys().hasOnly(['name', 'photo', 'joinedAt', 'code', 'rivals'])
-          && request.resource.data.name is string
-          && request.resource.data.name.size() > 0
-          && request.resource.data.name.size() <= 40
-          /* v1.44.0 RIVALS: at most two player ids, never your own. The
-             list is read by every member, so it is bounded like name. */
-          && (!('rivals' in request.resource.data) ||
-              (request.resource.data.rivals is list
-               && request.resource.data.rivals.size() <= 2
-               && !(uid in request.resource.data.rivals)))
-          /* Creating a membership requires the pool's join code. Editing
-             an existing one (a rename) does not — you are already in. */
-          && (resource != null ||
-              request.resource.data.code ==
-                get(/databases/$(database)/documents/pools/$(poolId)).data.joinCode);
+        /* v1.47.0: A PHONE NO LONGER CREATES A MEMBERSHIP.
+           Joining goes through the league desk (worker/league.js), which
+           checks the code, the removed list and the league's size limit
+           and then writes the record with the admin key. This rule used
+           to allow a create for anyone holding the join code, which
+           meant a removed player could walk straight back in and no
+           size limit could hold. */
+        allow create: if false;
+
+        /* Editing your own record: only the rivals may change. joinedAt,
+           code and photo stay as the desk wrote them, so they need no
+           checks of their own here. v1.84.0 (Fable's review): the name
+           goes through the league desk now, which runs the word filter a
+           rule cannot; a phone no longer writes it. */
+        function validMember(d) {
+          return d.keys().hasOnly(['name', 'photo', 'joinedAt', 'code', 'rivals'])
+            && d.name is string
+            && d.name.size() > 0
+            && d.name.size() <= 40
+            /* v1.44.0 RIVALS: at most two player ids, never your own. The
+               list is read by every member, so it is bounded like name. */
+            && (!('rivals' in d) ||
+                (d.rivals is list
+                 && d.rivals.size() <= 2
+                 && !(uid in d.rivals)
+                 && (d.rivals.size() < 1 || (d.rivals[0] is string && d.rivals[0].size() <= 64))
+                 && (d.rivals.size() < 2 || (d.rivals[1] is string && d.rivals[1].size() <= 64))));
+        }
+
+        allow update: if signedIn() && request.auth.uid == uid
+          && validMember(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['rivals']);
+
+        // Leaving a pool is done by remove_member.py (with its backup),
+        // never by a client delete.
+        allow delete: if false;
       }
 
       // ---------- CONFIG ----------
       match /config/{docId} {
         allow read:  if isMember(poolId);
-        allow write: if isOwner(poolId);
+        // v1.46.2: was the owner. Nothing in the app writes here.
+        allow write: if false;
       }
 
       // ---------- ARCHIVE ----------
@@ -131,6 +209,41 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      /* v1.60.0 THE ONE-DOCUMENT ROSTER (read fix step 6). A copy of every
+         member record (scripts/roster_doc.py), read through the rule above.
+         The desk writes it with the admin key. The ONE thing a phone may do
+         is change its OWN entry: the rivals (v1.84.0: no longer the name), same bounds
+         as its member record (validMember above), in the same batch as
+         that record. No new entries, no one else's, no count, no join
+         date, code or photo. */
+      match /snapshots/roster {
+        function sameEntry(n, o) {
+          return n.keys().hasOnly(['name', 'photo', 'joinedAt', 'code', 'rivals'])
+            && n.name is string && n.name.size() > 0 && n.name.size() <= 40
+            && n.name == o.name               // v1.84.0 the desk writes names
+            && n.get('photo', null) == o.get('photo', null)
+            && n.get('joinedAt', null) == o.get('joinedAt', null)
+            && n.get('code', null) == o.get('code', null)
+            && (!('rivals' in n) ||
+                (n.rivals is list
+                 && n.rivals.size() <= 2
+                 && !(request.auth.uid in n.rivals)
+                 && (n.rivals.size() < 1 || (n.rivals[0] is string && n.rivals[0].size() <= 64))
+                 && (n.rivals.size() < 2 || (n.rivals[1] is string && n.rivals[1].size() <= 64))));
+        }
+        allow update: if signedIn() && isMember(poolId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
+          && request.auth.uid in resource.data.members
+          && request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid])
+          && sameEntry(request.resource.data.members[request.auth.uid], resource.data.members[request.auth.uid])
+          /* ...and it must say what the member record will say once this
+             write lands: the entry cannot drift from the truth. */
+          && request.resource.data.members[request.auth.uid].name
+               == getAfter(/databases/$(database)/documents/pools/$(poolId)/members/$(request.auth.uid)).data.name
+          && request.resource.data.members[request.auth.uid].get('rivals', null)
+               == getAfter(/databases/$(database)/documents/pools/$(poolId)/members/$(request.auth.uid)).data.get('rivals', null);
+      }
+
       // ---------- PRIVATE ----------
       // The working set: every pick including unrevealed ones, plus the
       // roster and reminder progress. Clients never read this.
@@ -140,23 +253,77 @@ service cloud.firestore {
         // The one exception: each member maintains their own roster entry.
         // Field name is the uid, so the rule can pin the write to one key.
         // Written blind with updateDoc — no read required, none granted.
+        /* v1.46.2: WHAT AN ENTRY MAY HOLD IS NOW BOUNDED.
+           The one-key rule stopped a member touching anybody else's
+           entry, but put no limit on their own, and this is ONE document
+           for the whole pool with a 1 MB ceiling. One member could fill
+           it and reminders would stop for everyone.
+
+           Only the fields a write CHANGES are checked, so an entry that
+           already holds something older (written by a script, say) does
+           not lock its owner out of updating their name or switches.
+
+           A push token arrives one at a time (arrayUnion in
+           firebase-init.js), so at most one new token per write, 512
+           characters, ten per person. Ten people cannot fill the
+           document between them, and nor can a hundred. */
+        function rosterChanged(e, old, k) {
+          return e.diff(old).affectedKeys().hasAny([k]);
+        }
+        function validRosterEntry(e, old) {
+          return e is map
+            && e.diff(old).affectedKeys().hasOnly(['name', 'tz', 'tokens', 'prefs'])
+            && (!rosterChanged(e, old, 'name')
+                || (e.name is string && e.name.size() <= 80))
+            && (!rosterChanged(e, old, 'tz')
+                || (e.tz is string && e.tz.size() <= 64))
+            && (!rosterChanged(e, old, 'tokens')
+                || (e.tokens is list
+                    && e.tokens.size() <= 10
+                    && e.tokens.removeAll(old.get('tokens', [])).size() <= 1
+                    && (e.tokens.removeAll(old.get('tokens', [])).size() == 0
+                        || (e.tokens.removeAll(old.get('tokens', []))[0] is string
+                            && e.tokens.removeAll(old.get('tokens', []))[0].size() <= 512))))
+            && (!rosterChanged(e, old, 'prefs')
+                || (e.prefs is map
+                    && e.prefs.keys().hasOnly(['open', 'day', 'hours', 'final', 'results'])
+                    && e.prefs.get('open', true) is bool
+                    && e.prefs.get('day', true) is bool
+                    && e.prefs.get('hours', true) is bool
+                    && e.prefs.get('final', true) is bool
+                    && e.prefs.get('results', true) is bool));
+        }
+
         allow update: if docId == 'roster'
           && isMember(poolId)
           && request.resource.data.diff(resource.data)
-               .affectedKeys().hasOnly([request.auth.uid]);
+               .affectedKeys().hasOnly([request.auth.uid])
+          && validRosterEntry(request.resource.data[request.auth.uid],
+                              resource.data.get(request.auth.uid, {}));
         // First writer creates the doc (see upsertRoster's setDoc
         // fallback) — same one-key-only guarantee as update, just
         // checked against the new document instead of a diff since
         // there is no existing `resource` to diff against yet.
         allow create: if docId == 'roster'
           && isMember(poolId)
-          && request.resource.data.keys().hasOnly([request.auth.uid]);
+          && request.resource.data.keys().hasOnly([request.auth.uid])
+          && validRosterEntry(request.resource.data[request.auth.uid], {});
         allow delete: if false;
       }
 
       // ---------- STANDINGS ----------
       // Written only by the scoring job.
       match /standings/{uid} {
+        allow read:  if isMember(poolId);
+        allow write: if false;
+      }
+
+      // ---------- REVEALS (v1.46.0, read fix step 3) ----------
+      /* One document per week holding picks that have ALREADY revealed
+         (revealAt <= its `through`), written only by scripts/reveal_doc.py
+         with the service account. Members only, like the picks it copies:
+         it never holds a pick the picks rule would hide. */
+      match /reveals/{wk} {
         allow read:  if isMember(poolId);
         allow write: if false;
       }
@@ -200,10 +367,16 @@ service cloud.firestore {
           // Six hours, the same ceiling the client clamps a segment to.
           && request.resource.data.visibleMs <= 21600000
           && request.resource.data.tabs is map
+          // v1.46.2: five tabs exist; a map of any size was accepted.
+          && request.resource.data.tabs.size() <= 8
           && request.resource.data.wk is int
-          // v1.44.10 taps on the boxes at the foot of Picks: optional (an
-          // older phone sends none), four known names only, whole numbers
-          // 0 to 10000. Still nothing that says who tapped.
+          && request.resource.data.wk >= 0
+          && request.resource.data.wk <= 30
+          // v1.85.0 (moving live onto this build): live's v1.44.10 also
+          // counted taps on the boxes at the foot of Picks. Phones still on
+          // that version send them until they update, so they stay allowed:
+          // optional, four known names, whole numbers 0 to 10000, and still
+          // nothing that says who tapped.
           && (!('taps' in request.resource.data) || validTaps(request.resource.data.taps));
         allow read, delete: if false;
       }
@@ -239,6 +412,9 @@ service cloud.firestore {
         );
 
         allow create, update: if isMember(poolId)
+          // v1.46.2: the six fields saveTiebreak writes, and no others.
+          && request.resource.data.keys().hasOnly(
+               ['uid', 'wk', 'gameId', 'total', 'revealAt', 'updatedAt'])
           && tbId == request.auth.uid + '_' + string(request.resource.data.wk)
           && request.resource.data.uid == request.auth.uid
           // The guessed game must BELONG to the week being guessed.
@@ -255,6 +431,38 @@ service cloud.firestore {
           && request.resource.data.total >= 0
           && request.resource.data.total <= 120;
 
+        allow delete: if false;
+      }
+
+      // ---------- WHO HAS PICKED (v1.53.0, slice 3) ----------
+      /* One document per week: { <uid>: "gameId,gameId,..." }, the games
+         each player has a pick in. GAME IDS ONLY, never teams or stakes,
+         so it reveals nothing about a pick even to the server code that
+         reads it. It lets the reminders and the commissioner's counts read
+         ONE document instead of every pick in the league.
+
+         It is self-reported, so nothing that decides points may ever read
+         it (score_week.py does not), and the reminders double-check the
+         real picks before they send.
+
+         Nobody reads it from a phone, not even their own entry: the
+         commissioner gets counts through the league desk, which holds the
+         admin key. A member may write only their own entry, and only as a
+         short list of game-id-shaped names, so it cannot become free
+         storage or a place to leave messages. */
+      match /progress/{wk} {
+        function mine() {
+          return request.resource.data[request.auth.uid];
+        }
+        allow read: if false;
+        allow create, update: if isMember(poolId)
+          && wk.matches('^([1-9]|1[0-9]|2[0-2])$')
+          && (resource == null
+                ? request.resource.data.keys().hasOnly([request.auth.uid])
+                : request.resource.data.diff(resource.data).affectedKeys()
+                    .hasOnly([request.auth.uid]))
+          && mine() is string
+          && mine().matches('^([A-Za-z0-9_]{1,40}(,[A-Za-z0-9_]{1,40}){0,15})?$');
         allow delete: if false;
       }
 
@@ -291,8 +499,14 @@ service cloud.firestore {
           resource.data.revealAt <= request.time
         );
 
-        // WRITE: five conditions, all required.
+        // WRITE: seven conditions, all required.
         allow create, update: if isMember(poolId)
+          /* 0. v1.46.2: the seven fields savePicks writes, and no others.
+                A pick is copied into the weekly reveals document that
+                every member reads, so junk riding along on one would be
+                handed to the whole pool. */
+          && request.resource.data.keys().hasOnly(
+               ['uid', 'gameId', 'wk', 'winner', 'weight', 'revealAt', 'updatedAt'])
           // 1. The doc id must be yours. Stops writing to someone else's pick.
           && pickId == request.auth.uid + '_' + request.resource.data.gameId
           && request.resource.data.uid == request.auth.uid
@@ -318,10 +532,15 @@ service cloud.firestore {
                 be deleted, so un-picking a game has to be recorded as a
                 tombstone — otherwise the removed pick stays in the
                 database and goes on being scored. */
-          && (request.resource.data.weight == null ||
+          && (request.resource.data.get('weight', null) == null ||
               (request.resource.data.weight is int &&
                request.resource.data.weight >= 1 &&
-               request.resource.data.weight <= 16));
+               request.resource.data.weight <= 16))
+          /* 6. v1.46.2: the winner is one of the two teams playing, or
+                null (a cleared pick). Any text at all used to pass. */
+          && (request.resource.data.get('winner', null) == null ||
+              request.resource.data.winner == game().away ||
+              request.resource.data.winner == game().home);
 
         // Picks are never deleted, only overwritten before kickoff.
         allow delete: if false;

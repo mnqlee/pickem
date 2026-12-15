@@ -32,7 +32,31 @@ const H = 3600e3, D = 864e5;
    scripts/schedule_doc.py does; 'stale' writes it as of before the live
    games kicked off (what worker/live.js leaves until the next scoring run);
    'none' leaves it out (a pool whose scripts have not run since v1.45.2). */
-export function world(players = 27, now = Date.now(), schedule = 'fresh') {
+/* reveals: 'fresh' writes pools/P1/reveals/{wk} for weeks 1-9 the way
+   scripts/reveal_doc.py does (through = 90 s ago); 'stale' leaves week 9's
+   as of before the 1pm slate kicked off, so those picks must come live;
+   'none' leaves them out; 'broken' writes a count that disagrees. */
+/* standingsDoc: 'fresh' writes pools/P1/snapshots/standings the way
+   scripts/standings_doc.py does (v1.60.0); 'none' leaves it out; 'broken'
+   writes a count that disagrees with its rows, which must never be used. */
+/* rosterDoc: 'fresh' writes pools/P1/snapshots/roster the way
+   scripts/roster_doc.py does (v1.60.0); 'none' leaves it out; 'broken'
+   writes a count that disagrees; 'stale' leaves the reader (u_0) out. */
+/* v1.76.0 opt:
+     liveDoc   'fresh' writes seasons/2026/live/{wk} the way worker/live.js
+               and score_week.py do (every game with a score); 'none' leaves
+               them out (a Worker not yet updated); 'stale' leaves week 9's
+               live games at an older score and a 4pm game it has never seen;
+               'broken' writes week 9's for the wrong week.
+     archive   the league record's archive field: 'none' (default), 'public',
+               'owner', or 'absent' (a league from before v1.76.0).
+     revealsX  'fresh' (default) adds held: 0 and the tiebreakers to each
+               reveals document; 'old' leaves both out, as before v1.76.0;
+               'held' says one pick was held back; 'badtb' miscounts tbs.
+     restored  ms: the league record's restoredAt.
+     owner     the league's ownerUid (the reader is u_0). */
+export function world(players = 27, now = Date.now(), schedule = 'fresh', reveals = 'fresh', standingsDoc = 'fresh', rosterDoc = 'fresh', opt = {}) {
+  const { liveDoc = 'fresh', archive = 'none', revealsX = 'fresh', restored = null, owner = 'u_0' } = opt;
   const sizes = [16, 16, 16, 16, 15, 14, 14, 14, 15, 14, 13, 16, 14, 15, 16, 16, 16, 16];
   const teams = ['BUF','MIA','NE','NYJ','BAL','CIN','CLE','PIT','HOU','IND','JAX','TEN','DEN','KC','LV','LAC',
                  'DAL','NYG','PHI','WSH','CHI','DET','GB','MIN','ATL','CAR','NO','TB','ARI','LAR','SF','SEA'];
@@ -41,7 +65,8 @@ export function world(players = 27, now = Date.now(), schedule = 'fresh') {
   const docs = {};
   const put = (p, v) => { docs[p] = v; };
   const uids = Array.from({ length: players }, (_, i) => 'u_' + i);
-  put('pools/P1', { name: "Weekly NFL Pick'em", season: '2026', ownerUid: 'u_0', joinCode: 'ABC123' });
+  put('pools/P1', { name: "Weekly NFL Pick'em", season: '2026', ownerUid: owner, joinCode: 'ABC123',
+    ...(archive !== 'absent' ? { archive } : {}), ...(restored ? { restoredAt: { __ts: restored } } : {}) });
   put('joinCodes/ABC123', { poolId: 'P1' });
   uids.forEach((u, i) => put(`pools/P1/members/${u}`, { name: i ? `Player ${i}` : 'Lee', photo: null, joinedAt: { __ts: now - 60 * D } }));
   const games = [];
@@ -70,6 +95,19 @@ export function world(players = 27, now = Date.now(), schedule = 'fresh') {
        must never be trusted. */
     put('seasons/2026/meta/schedule', { games: rows, count: schedule === 'broken' ? rows.length + 5 : rows.length, builtAt: { __ts: now } });
   }
+  if (liveDoc !== 'none') {
+    for (let wk = 1; wk <= 9; wk++) {
+      const gs = {};
+      games.filter(g => g.wk === wk && g.status !== 'scheduled').forEach(g => {
+        const o = { status: g.status, awayScore: g.awayScore, homeScore: g.homeScore };
+        if (g.status === 'final') o.winner = g.winner;
+        if (liveDoc === 'stale' && wk === 9 && g.status === 'live') { o.awayScore = 0; o.homeScore = 0; }
+        if (liveDoc === 'broken' && wk === 9) { o.awayScore = 99; o.homeScore = 99; }
+        gs[g.id] = o;
+      });
+      put(`seasons/2026/live/${wk}`, { wk: liveDoc === 'broken' && wk === 9 ? 8 : wk, games: gs, updatedAt: { __ts: now } });
+    }
+  }
   for (const u of uids) {
     for (let wk = 1; wk <= 9; wk++) {
       const gs = games.filter(g => g.wk === wk);
@@ -81,6 +119,52 @@ export function world(players = 27, now = Date.now(), schedule = 'fresh') {
     }
     const weeks = {}; for (let wk = 1; wk <= 8; wk++) weeks[wk] = { pts: 60 + (+u.slice(2) * 7 + wk) % 50, correct: 8 };
     put(`pools/P1/standings/${u}`, { pts: Object.values(weeks).reduce((s, w) => s + w.pts, 0), weeks });
+  }
+  if (rosterDoc !== 'none') {
+    const ms = {};
+    for (const [k, v] of Object.entries(docs)) if (k.startsWith('pools/P1/members/')) ms[k.slice('pools/P1/members/'.length)] = v;
+    if (rosterDoc === 'stale') delete ms.u_0;
+    put('pools/P1/snapshots/roster', { v: 1, members: ms, count: Object.keys(ms).length + (rosterDoc === 'broken' ? 1 : 0), builtAt: { __ts: now } });
+  }
+  if (standingsDoc !== 'none') {
+    const rows = {};
+    for (const [k, v] of Object.entries(docs)) if (k.startsWith('pools/P1/standings/')) rows[k.slice('pools/P1/standings/'.length)] = v;
+    put('pools/P1/snapshots/standings', { v: 1, rows, count: Object.keys(rows).length + (standingsDoc === 'broken' ? 2 : 0), builtAt: { __ts: now } });
+  }
+  /* 'clash' and 'clash-none': the overlap the merge exists for. Player 2
+     cleared a 1pm pick and Player 1 changed one (only possible in real life
+     around a moved kickoff), while week 9's document, dated before 1pm,
+     still lists the old versions. The live part must win. 'clash-none' is
+     the same picks with no document, read the old way, to compare against. */
+  const clash = reveals === 'clash' || reveals === 'clash-none';
+  let g1 = null;
+  if (clash) {
+    g1 = games.find(g => g.wk === 9 && g.status === 'live');
+    docs[`pools/P1/picks/u_2_${g1.id}`] = { ...docs[`pools/P1/picks/u_2_${g1.id}`], winner: null, weight: null };
+    docs[`pools/P1/picks/u_1_${g1.id}`] = { ...docs[`pools/P1/picks/u_1_${g1.id}`], winner: g1.home === docs[`pools/P1/picks/u_1_${g1.id}`].winner ? g1.away : g1.home };
+  }
+  if (reveals !== 'none' && reveals !== 'clash-none') {
+    for (let wk = 1; wk <= 9; wk++) {
+      const through = (reveals === 'stale' || reveals === 'clash') && wk === 9 ? sun9 - H : now - 90e3;
+      const picks = {}; let count = 0;
+      for (const [k, v] of Object.entries(docs)) {
+        if (!k.startsWith('pools/P1/picks/') || v.wk !== wk || v.winner == null || v.revealAt.__ts > through) continue;
+        (picks[v.uid] ||= {})[v.gameId] = [v.winner, v.weight]; count++;
+      }
+      if (clash && wk === 9) {
+        (picks.u_1 ||= {})[g1.id] = [docs[`pools/P1/picks/u_1_${g1.id}`].winner === g1.home ? g1.away : g1.home, docs[`pools/P1/picks/u_1_${g1.id}`].weight];
+        (picks.u_2 ||= {})[g1.id] = [g1.home, 5];
+        count = Object.values(picks).reduce((n, gs) => n + Object.keys(gs).length, 0);
+      }
+      const extra = {};
+      if (revealsX !== 'old') {
+        const tbs = {};
+        for (const [k, v] of Object.entries(docs))
+          if (k.startsWith('pools/P1/tiebreaks/') && v.wk === wk && v.revealAt.__ts <= through) tbs[v.uid] = [revealsX === 'badtb' ? 99 : v.total, v.gameId];
+        Object.assign(extra, { held: revealsX === 'held' ? 1 : 0, tbs, tbCount: Object.keys(tbs).length + (revealsX === 'badtb' ? 1 : 0) });
+      }
+      put(`pools/P1/reveals/${wk}`, { wk, through: { __ts: through }, picks, count: reveals === 'broken' ? count + 3 : count, builtAt: { __ts: now }, ...extra });
+    }
   }
   return docs;
 }
@@ -134,29 +218,70 @@ function run(q) {
 }
 const label = (q, kind) => kind + ' ' + q.path.replace(/P1\\//, '') + (q.w || []).map(c => ' ' + c.f + c.op + (c.v && c.v.toMillis ? 't' : c.v)).join('');
 export async function getDoc(r) { log.push({ k: 'getDoc ' + r.path.replace(/P1\\//, '').replace(/u_\\w+/g, 'uid'), n: 1 }); return snapOf(r.path, store[r.path]); }
-export async function getDocs(q) { const s = run(q); log.push({ k: label(q, 'getDocs'), n: Math.max(1, s.size) }); return s; }
+/* v1.75.1 window.__cacheEmpty: a path whose plain reads answer from an empty
+   local cache (offline, never listened to). Server-only reads still see it all. */
+export async function getDocs(q) { if (window.__cacheEmpty && q.path.startsWith(window.__cacheEmpty)) { log.push({ k: label(q, 'getDocs'), n: 1 }); return { docs: [], empty: true, size: 0, forEach: () => {} }; }
+  const s = run(q); log.push({ k: label(q, 'getDocs'), n: Math.max(1, s.size) }); return s; }
+/* v1.75.1 server-only reads. window.__offline makes them fail the way the
+   SDK does when it cannot reach the server; window.__tbDenied makes a
+   missing own tiebreaker refuse, as the rule does. */
+const offline = () => Object.assign(new Error('Failed to get document from server.'), { code: 'unavailable' });
+export async function getDocsFromServer(q) { if (window.__offline) throw offline(); const s = run(q); log.push({ k: label(q, 'getDocs'), n: Math.max(1, s.size) }); return s; }
+export async function getDocFromServer(r) { if (window.__offline) throw offline();
+  if (window.__tbDenied && r.path.includes('/tiebreaks/') && store[r.path] == null) { log.push({ k: 'getDoc ' + r.path.replace(/P1\\//, '').replace(/u_\\w+/g, 'uid'), n: 1 }); throw Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }); }
+  return getDoc(r); }
 const subs = [];
 window.__fsWrite = (p, v) => { store[p] = v; subs.forEach(f => f()); };
 export function onSnapshot(q, cb, err) {
   if ((window.__silent || []).some(x => q.path.endsWith(x))) return () => {};
+  /* v1.76.0 window.__deny: listener paths the rules refuse. */
+  if ((window.__deny || []).some(x => q.path.includes(x))) { setTimeout(() => err && err(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' })), 5); return () => {}; }
   if (q.t !== 'doc') subs.push(() => cb(run(q)));
+  else subs.push(() => { log.push({ k: 'listen ' + q.path, n: 1 }); cb(snapOf(q.path, store[q.path])); });
   setTimeout(() => {
     if (q.t === 'doc') { log.push({ k: 'listen ' + q.path, n: 1 }); cb(snapOf(q.path, store[q.path])); return; }
     const s = run(q); log.push({ k: label(q, 'listen'), n: Math.max(1, s.size) }); cb(s);
   }, 5);
   return () => {};
 }
-export async function setDoc(r, v) { store[r.path] = { ...(store[r.path] || {}), ...v }; }
-export async function updateDoc(r, v) { store[r.path] = { ...(store[r.path] || {}), ...v }; }
-export const writeBatch = () => { const o = []; return { set: (r, v) => o.push([r, v]), update: (r, v) => o.push([r, v]), commit: async () => o.forEach(([r, v]) => { store[r.path] = { ...(store[r.path] || {}), ...v }; }) }; };`;
+export async function setDoc(r, v) {
+  // window.__hangWrites (v1.75.1): writes that never reach the server and never answer, as offline.
+  if ((window.__hangWrites || []).some(p => r.path.startsWith(p))) return new Promise(() => {});
+  // window.__failWrites: paths whose writes are refused, as a rule would.
+  if ((window.__failWrites || []).some(p => r.path.startsWith(p))) throw Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' });
+  // window.__failAfter: { path: n } lets n writes to that path through, then refuses.
+  const fa = window.__failAfter || {};
+  if (r.path in fa) { if (fa[r.path] <= 0) throw Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }); fa[r.path]--; }
+  (window.__writes ||= []).push(r.path);
+  store[r.path] = { ...(store[r.path] || {}), ...v }; }
+/* An update takes dotted paths ('members.u_0.name'), as Firestore does,
+   and fails on a document that does not exist. */
+const dotted = (cur, v) => { const out = JSON.parse(JSON.stringify(cur || {}));
+  for (const [k, x] of Object.entries(v)) { const ps = k.split('.'); let o = out;
+    for (let i = 0; i < ps.length - 1; i++) o = (o[ps[i]] && typeof o[ps[i]] === 'object') ? o[ps[i]] : (o[ps[i]] = {});
+    o[ps[ps.length - 1]] = x && x.__union ? x : x; }
+  return out; };
+const refused = p => (window.__failWrites || []).some(x => p.startsWith(x));
+export async function updateDoc(r, v) { if (store[r.path] == null) throw Object.assign(new Error('No document to update'), { code: 'not-found' }); store[r.path] = dotted(store[r.path], v); }
+export const writeBatch = () => { const o = []; return { set: (r, v) => o.push(['set', r, v]), update: (r, v) => o.push(['update', r, v]),
+  commit: async () => {
+    for (const [op, r] of o) {
+      if (refused(r.path)) throw Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' });
+      if (op === 'update' && store[r.path] == null) throw Object.assign(new Error('No document to update'), { code: 'not-found' });
+    }
+    o.forEach(([op, r, v]) => { (window.__writes ||= []).push(r.path); store[r.path] = op === 'update' ? dotted(store[r.path], v) : { ...(store[r.path] || {}), ...v }; });
+    subs.forEach(f => f());
+  } }; };`;
 
 /* files: { 'index.html': '/abs/path', 'firebase-init.js': '/abs/path' } swaps
    in another version of the app (the comparison against the old code).
    silent: listener paths that never answer (a stalled or denied query).
    screens: also return the text of Picks, Grid and Standings. */
-export async function measure({ schedule = 'fresh', players = 27, wait = 7000, tabs = [], wrapSeen = true, files = {}, silent = [], screens = false, joinLater = null, local = {}, session = 'ok', sessionDelay = 0, reload = false, persisted = true, reloadFiles = null } = {}) {
+export async function measure({ schedule = 'fresh', players = 27, wait = 7000, tabs = [], wrapSeen = true, files = {}, silent = [], screens = false, joinLater = null, desk = null, after = null, local = {}, session = 'ok', sessionDelay = 0, reload = false, persisted = true, reloadFiles = null, reveals = 'fresh', extra = null, standingsDoc = 'fresh', rosterDoc = 'fresh', world: wopt = {}, beforeReload = null, init = null } = {}) {
   let served = files;
-  const store = world(players, Date.now(), schedule);
+  /* extra: more documents on top of the usual world, e.g. a second league
+     (league.isolation.test.mjs). Times are written { __ts: ms }. */
+  const store = { ...world(players, Date.now(), schedule, reveals, standingsDoc, rosterDoc, wopt), ...(extra || {}) };
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   await ctx.addInitScript(([s, seen, sil, loc, pers]) => {
@@ -178,6 +303,7 @@ export async function measure({ schedule = 'fresh', players = 27, wait = 7000, t
          open after a week ends also preloads that Wrap, once. */
       if (seen) for (let w = 1; w <= 18; w++) localStorage.setItem('ps_wrap_P1_2026_w' + w, '1'); } catch {}
   }, [store, wrapSeen, silent, local, persisted]);
+  if (init) await ctx.addInitScript(init);
   const page = await ctx.newPage();
   const errors = []; page.on('pageerror', e => errors.push(String(e)));
   const api = [];
@@ -194,6 +320,17 @@ export async function measure({ schedule = 'fresh', players = 27, wait = 7000, t
     if (p === '/api/session') return (async () => { if (sessionDelay) await new Promise(f => setTimeout(f, sessionDelay));
       if (session !== 'ok') return r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"no session"}' });
       return r.fulfill({ status: 200, contentType: 'application/json', body: '{"token":"t","uid":"u_0"}' }); })();
+    /* desk: stands in for the league desk (worker/league.js). Called in
+       Node with what the page sent; 'abort' drops the connection. */
+    if (p.startsWith('/api/league/') && desk) {
+      const q = r.request();
+      const ans = desk({ path: p, search: new URL(u).search, method: q.method(), body: q.postData(), type: q.headers()['content-type'] || '' });
+      if (ans === 'abort') return r.abort();
+      /* A desk call this test did not plan for (v1.61.0 asks who-I-am at
+         boot) answers 404, which the app treats as any failed ask. */
+      if (!ans) return r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not_planned"}' });
+      return r.fulfill({ status: ans.status, contentType: 'application/json', body: JSON.stringify(ans.body) });
+    }
     if (p.startsWith('/api/')) return r.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
     const rel = p === '/' ? 'index.html' : p.slice(1);
     const f = served[rel] || path.join(ROOT, rel);
@@ -205,7 +342,7 @@ export async function measure({ schedule = 'fresh', players = 27, wait = 7000, t
   await page.waitForTimeout(wait);
   /* reload: the player pulls to refresh. Only the SECOND load is reported,
      with whatever the first one left in localStorage. */
-  if (reload) { if (reloadFiles) served = reloadFiles; await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForTimeout(wait); }
+  if (reload) { if (beforeReload) await beforeReload(page); if (reloadFiles) served = reloadFiles; await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForTimeout(wait); }
   for (const t of tabs) { await page.click(`.tab[data-tab="${t}"]`).catch(() => {}); await page.waitForTimeout(1500); }
   for (const [p, v] of (joinLater || [])) { await page.evaluate(([p, v]) => window.__fsWrite(p, v), [p, v]); await page.waitForTimeout(600); }
   const reads = await page.evaluate(() => (window.__reads || []).slice());
@@ -215,8 +352,10 @@ export async function measure({ schedule = 'fresh', players = 27, wait = 7000, t
   const strip = await page.evaluate(() => [...document.querySelectorAll('#weeks .wk')].map(b => b.dataset.wk + (b.classList.contains('y') ? ':done' : '')).join(' '));
   /* What the data layer itself returns for this week, names included,
      without going through the app's own name table. */
-  const layer = await page.evaluate(async () => { try { return (await PS.getRevealed(9)).map(r => [r.uid, r.name]); } catch (e) { return String(e); } });
+  const layer = await page.evaluate(async () => { try { return (await PS.getRevealed(9)).map(r => [r.uid, r.name, r.gameId, r.winner, r.weight]); } catch (e) { return String(e); } });
   const txt = async t => { await page.click(`.tab[data-tab="${t}"]`).catch(() => {}); await page.waitForTimeout(700);
+    /* v1.77.0 players with no picks fold into "Not playing this week": open it, so every name is read. */
+    if (t === 'grid') { const f = await page.$('#gridFold[aria-expanded="false"]'); if (f) { await f.click().catch(() => {}); await page.waitForTimeout(300); } }
     return page.evaluate(v => (document.getElementById('v-' + v) || {}).innerText || '', t); };
   /* grid8: last week's Grid, a finished week the live listeners do not
      cover, so only the schedule read decides what it shows. */
@@ -233,6 +372,8 @@ export async function measure({ schedule = 'fresh', players = 27, wait = 7000, t
   out.ls = await page.evaluate(() => Object.fromEntries(['ps_onboarded', 'ps_pool', 'ps_name'].map(k => [k, localStorage.getItem(k)])));
   out.obText = await page.evaluate(() => { const o = document.getElementById('ob'); return o && !o.classList.contains('hide') ? o.innerText : ''; });
   out.log = reads; out.screens = scr; out.layer = layer; out.strip = strip;
+  /* after: anything else a suite wants to do on the loaded page. */
+  if (after) out.after = await after(page);
   await browser.close();
   return { ...out, errors };
 }

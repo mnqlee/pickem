@@ -18,49 +18,43 @@
    is signed back in without touching email. This is the single biggest
    practical reason to pay for the domain.
 
-   HOW THE PIN WORKS  (changed 2026-08-29 — read this before editing)
-   The PIN is DERIVED, not stored. It is an HMAC of the address and the
-   current five-minute window, so /api/verify-code can recompute it from
-   scratch and never has to read back what /api/request-code wrote.
+   HOW THE CODE WORKS  (changed again in v1.52.0 — read codes.js first)
+   A code is 6 random digits, created only when someone asks for one,
+   stored as a keyed hash in a Durable Object (one per address), and
+   good for one right use, 5 wrong tries or 10 minutes, whichever comes
+   first. Asking again replaces it. See codes.js for why a Durable Object
+   and not KV.
 
-   That matters because the old design stored the PIN hash in KV and read
-   it back on verify. Cloudflare KV is eventually consistent: a value
-   written at one edge location is not guaranteed visible at another for
-   up to ~60s, and a previous miss on a key can stay negatively cached
-   just as long. Since a successful sign-in DELETED the key, the next
-   sign-in from the same address could read a stale "not there" and
-   answer "that code has expired" for a code that was seconds old and
-   perfectly correct. That is the flakiness. Deriving the PIN removes the
-   read entirely, so there is nothing left to be stale.
-
-   The tradeoff, stated plainly: a derived PIN cannot be burned on first
-   use without reintroducing exactly the KV read this change removed. So
-   a PIN stays valid for its whole window (10-15 minutes) and can be
-   submitted more than once. Whoever holds it holds the inbox and could
-   simply request another, so the real-world exposure is unchanged — and
-   in exchange, a double-tap, a retried request, or a dropped response
-   now all just succeed instead of reporting a false expiry.
+   History, so nobody brings it back: from 2026-08-29 the code was DERIVED
+   from the address and the five-minute window, to dodge KV's eventually
+   consistent reads. That fixed false "expired" errors but left the code
+   guessable without anyone asking for it, alive three windows at once,
+   and reusable. The Durable Object is strongly consistent, so the reason
+   for deriving is gone and the derived code is removed completely: there
+   is no fallback to it, ever, including when the object cannot be
+   reached (that answers "try again").
 
    BINDINGS (wrangler.toml)
      KV namespace   PINS        rate limiting + failed-attempt counters
+     Durable Object CODES       class CodeBox (codes.js): the live code per address
      KV namespace   SESSIONS    session id -> uid
      secret         SA_JSON     Firebase service account JSON
      secret         RESEND_KEY  Resend API key
      var            FROM_EMAIL  "Weekly NFL Pick'em <picks@yourdomain.com>"
      var            APP_ORIGIN  "https://yourdomain.com"
    optional:
-     secret         PIN_SECRET  HMAC key for the PIN. If absent the key is
-                                derived from SA_JSON, so nothing needs to
-                                be set up for this to work. Setting it
-                                later is a clean upgrade; it only means
-                                codes in flight at that moment stop
-                                matching, which resolves itself in a few
-                                minutes.
+     secret         PIN_SECRET  key for hashing codes before they are
+                                stored. If absent it is derived from
+                                SA_JSON, so nothing needs setting up.
    ============================================================ */
 
-const STEP = 300;                       // PIN window, seconds
-const GRACE = 2;                        // also accept this many past windows
-                                        // -> a code is good for 10-15 minutes
+/* v1.47.0: the league desk (/api/league/*) lives in its own file and is
+   routed from the fetch handler below. Same Worker, same cookie. */
+import { handleLeague, sendWaitingNudges, checkHealth } from './league.js';
+import { randomCode } from './codes.js';
+/* The Durable Object class has to be exported from the Worker's main module. */
+export { CodeBox } from './codes.js';
+
 const MAX_ATTEMPTS = 5;                 // wrong guesses per address
 const MAX_IP_ATTEMPTS = 30;             // wrong guesses per IP, all addresses
 const ATTEMPT_TTL = 900;                // how long those counters live
@@ -72,6 +66,14 @@ const REQUEST_COOLDOWN = 45;            // seconds between sends per address.
                                         // unlocks is never turned away.
 
 export default {
+  /* v1.56.0: every ten minutes, the nudge alerts that waited for 7 AM. */
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(sendWaitingNudges(env).catch(e => console.error('waiting nudges', e && e.stack || String(e))));
+    /* v1.57.0: is scoring stuck? Emails the owner at most once an hour. */
+    ctx.waitUntil(checkHealth(env).catch(e => console.error('health check', e && e.stack || String(e))));
+    /* v1.86.0: once, the addresses of everyone already signed in. */
+    ctx.waitUntil(backfillAddresses(env).catch(e => console.error('address backfill', e && e.stack || String(e))));
+  },
   async fetch(req, env) {
     const url = new URL(req.url);
     const cors = {
@@ -110,6 +112,10 @@ export default {
     }
 
     try {
+      if (url.pathname.startsWith('/api/league/')) {
+        return await handleLeague(req, env, cors, url,
+          { json, readJson, readCookie, canonical, validEmail, sha, rateOk, deleteCodeSend, deleteCodeCheck, signedOutBefore, SESSION_TTL });
+      }
       switch (url.pathname) {
         case '/api/request-code': return await requestCode(req, env, cors);
         case '/api/verify-code':  return await verifyCode(req, env, cors);
@@ -228,12 +234,13 @@ const clientIp = req => req.headers.get('CF-Connecting-IP') || 'unknown';
     which is what stops another site silently POSTing here on a visitor's
     behalf. The size cap keeps a multi-megabyte body from being parsed
     before any validation has run. */
-async function readJson(req) {
+async function readJson(req, max = 4096) {
   const ct = req.headers.get('Content-Type') || '';
   if (!ct.toLowerCase().startsWith('application/json')) return null;
   const len = Number(req.headers.get('Content-Length') || '0');
-  if (len > 4096) return null;
-  try { return await req.json(); } catch { return null; }
+  if (len > max) return null;
+  /* A body sent without a length is measured once read. */
+  try { const t = await req.text(); if (t.length > max) return null; return JSON.parse(t); } catch { return null; }
 }
 
 async function sha(s) {
@@ -249,7 +256,7 @@ function safeEqual(a, b) {
   return d === 0;
 }
 
-/* ---------- the derived PIN ---------- */
+/* ---------- hashing a code before it is stored ---------- */
 
 /* Imported once per isolate. importKey is not free and request-code /
    verify-code are the two hottest paths in the app. */
@@ -257,29 +264,35 @@ let pinKey = null;
 async function getPinKey(env) {
   if (pinKey) return pinKey;
   // PIN_SECRET if you set one, otherwise the service account's private key.
-  // Both are high-entropy secrets this Worker already holds; the prefix is
-  // domain separation so this use can never collide with the key's real job
-  // of signing Firebase tokens.
+  // The prefix is domain separation, so this use can never collide with the
+  // key's real job of signing Firebase tokens. v2: codes are stored, not derived.
   const material = env.PIN_SECRET || JSON.parse(env.SA_JSON).private_key;
-  const raw = new TextEncoder().encode('pickem-pin-v1|' + material);
+  const raw = new TextEncoder().encode('pickem-code-v2|' + material);
   pinKey = await crypto.subtle.importKey(
     'raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return pinKey;
 }
-
-/** The 6-digit code for one address in one time window. */
-async function pinFor(env, email, window) {
+/** What is stored for a code: a keyed hash bound to the address, so the
+    stored value is useless without the Worker's secret. */
+async function codeHash(env, email, code) {
   const key = await getPinKey(env);
-  const sig = await crypto.subtle.sign(
-    'HMAC', key, new TextEncoder().encode(`${email}|${window}`));
-  const b = new Uint8Array(sig);
-  // Standard HOTP-style truncation: take the low 31 bits so the result is
-  // positive and uniformly distributed across 0-999999.
-  const n = ((b[0] & 0x7f) << 24 | b[1] << 16 | b[2] << 8 | b[3]) % 1000000;
-  return String(n).padStart(6, '0');
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${email}|${code}`));
+  return [...new Uint8Array(sig)].map(x => x.toString(16).padStart(2, '0')).join('');
 }
-
-const currentWindow = () => Math.floor(Date.now() / 1000 / STEP);
+/** The one live-code object for an IDENTITY (canonical address).
+    Deliberately the identity and not deliveryKey(): keying it on the
+    mailbox would let lee+x@yahoo.com replace lee@yahoo.com's live code,
+    which is the remote lockout described at the cooldown below. */
+async function box(env, email, op, body) {
+  if (!env.CODES) throw new Error('CODES binding missing');
+  const stub = env.CODES.get(env.CODES.idFromName(email));
+  const r = await stub.fetch('https://codes/' + op, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error('codes ' + r.status);
+  return r.json();
+}
 
 /* ---------- 1. request a code ---------- */
 async function requestCode(req, env, cors) {
@@ -315,8 +328,8 @@ async function requestCode(req, env, cors) {
   /* Cooldown, keyed on the IDENTITY — not the mailbox.
 
      On a hit we still answer 200 with the same shape, because a code
-     from the last 45s is in their inbox and, since PINs are derived per
-     window, it is the very same code we would send again. The flag
+     from the last 45s is in their inbox and is still the live one (a hit
+     here does NOT replace it, so it keeps working). The flag
      exists so the UI can say something true instead of pretending it
      sent.
 
@@ -343,7 +356,18 @@ async function requestCode(req, env, cors) {
   const throttled = await env.PINS.get(`rl:${e}`);
   if (throttled) return json({ ok: true, throttled: true }, 200, cors);
 
-  const pin = await pinFor(env, e, currentWindow());
+  /* A fresh code, stored (as a hash) BEFORE it is mailed, so nobody can
+     ever hold a code the server does not know about. If it cannot be
+     stored, nothing is sent and the player is told to try again. Asking
+     again replaces the previous code: one live code per address. */
+  const pin = randomCode();
+  try {
+    const out = await box(env, e, 'issue', { h: await codeHash(env, e, pin), now: Date.now() });
+    if (!out || out.ok !== true) throw new Error('code not stored');
+  } catch (err) {
+    console.error('code store failed', String(err));
+    return json({ error: 'try_again' }, 503, cors);
+  }
 
   // Send FIRST, then set the cooldown. The old order set the cooldown
   // before sending, so a Resend outage left the address locked out of
@@ -364,8 +388,8 @@ async function requestCode(req, env, cors) {
   // catch, and came back to the browser as 500 server_error: the app
   // showed "Something went wrong on our end" while the inbox already had
   // a working code. Losing this write only costs the 45s cooldown, so a
-  // retry in that window sends one extra email with the same PIN
-  // (pinFor is deterministic per window) — trivial next to telling
+  // retry in that window sends one extra email with a NEW code that
+  // replaces this one — trivial next to telling
   // someone their code request failed when it didn't.
   try {
     // Same key as the read above — the identity, not the mailbox.
@@ -374,6 +398,70 @@ async function requestCode(req, env, cors) {
     console.error('cooldown write failed (non-fatal, code already sent)', String(err));
   }
   return json({ ok: true }, 200, cors);
+}
+
+/* ---------- v1.73.0 THE CODE THAT CONFIRMS "DELETE MY ACCOUNT" ----------
+   The same rules as a sign-in code (6 random digits, only a keyed hash
+   kept, 10 minutes, 5 wrong tries, used once, one live code), in its OWN
+   box: a sign-in code can never delete an account, and asking for a
+   delete code never cancels a sign-in code someone is about to type.
+   Sent only to the signed-in person's own address. */
+/* A space: validEmail refuses whitespace, so no address anyone can sign
+   in with can ever name this box (review: 'del:' was a legal address). */
+const delBox = email => 'del ' + email;
+const delHash = (env, email, code) => codeHash(env, 'del|' + email, code);
+/** -> { ok, throttled? } | { error } */
+async function deleteCodeSend(env, req, email) {
+  const e = canonical(email);
+  if (!validEmail(e)) return { error: 'bad_email' };
+  if (!(await rateOk(env.SEND_LIMITER, `send:${deliveryKey(e)}`)) ||
+      !(await rateOk(env.SEND_LIMITER, `sendip:${clientIp(req)}`))) return { error: 'too_many' };
+  if (await env.PINS.get(`rldel:${e}`)) return { ok: true, throttled: true };   // the last one is still live
+  const pin = randomCode();
+  try {
+    const out = await box(env, delBox(e), 'issue', { h: await delHash(env, e, pin), now: Date.now() });
+    if (!out || out.ok !== true) throw new Error('code not stored');
+  } catch (err) { console.error('delete code store failed', String(err)); return { error: 'try_again' }; }
+  try { await sendDeletePin(env, e, pin); }
+  catch (err) { console.error('delete code send failed', String(err)); return { error: 'send_failed' }; }
+  try { await env.PINS.put(`rldel:${e}`, '1', { expirationTtl: REQUEST_COOLDOWN }); } catch (err) {}
+  return { ok: true };
+}
+/** -> 'ok' | 'dead' | 'too_many' | 'try_again' | { left } */
+async function deleteCodeCheck(env, req, email, code) {
+  const e = canonical(email);
+  if (!/^\d{6}$/.test(String(code || ''))) return { left: null };
+  const allowed = (await rateOk(env.PINS_LIMITER, `pinip:${clientIp(req)}`)) && (await rateOk(env.PINS_LIMITER, `delpin:${e}`));
+  let res;
+  try { res = await box(env, delBox(e), 'check', { h: await delHash(env, e, String(code)), now: Date.now(), count: allowed }); }
+  catch (err) { console.error('delete code check failed', String(err)); return 'try_again'; }
+  if (res && res.ok === true) return 'ok';
+  if (res && res.uncounted) return 'too_many';
+  const left = Math.max(0, Number(res && res.left) || 0);
+  if ((res && res.dead) || left === 0) { await env.PINS.delete(`rldel:${e}`).catch(() => {}); return 'dead'; }
+  return { left };
+}
+async function sendDeletePin(env, email, pin) {
+  const r = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.RESEND_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from: env.FROM_EMAIL,
+      to: [email],
+      subject: `${pin} is your code to delete your Pickem account`,
+      text: `Your code is ${pin}\n\nType it into the app to delete your account. It expires in 10 minutes.\nDeleting removes you from every league you are in, and it cannot be undone.\n\nDidn't ask for this? Ignore it. Nothing is deleted without this code.`,
+      html: `<div style="font-family:-apple-system,Segoe UI,sans-serif;max-width:420px;margin:0 auto;padding:32px 24px">
+        <div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#6B6862;font-weight:700">Weekly NFL Pickem</div>
+        <h1 style="font-size:22px;margin:14px 0 6px;color:#15171B">Your code to delete your account</h1>
+        <p style="font-size:14px;color:#6B6862;margin:0 0 22px">Type this into the app. It expires in 10 minutes. Deleting removes you from every league you are in, and it cannot be undone.</p>
+        <div style="font-size:38px;font-weight:800;letter-spacing:.16em;color:#C8342A;
+             font-family:ui-monospace,Menlo,monospace;padding:18px;text-align:center;
+             background:#FAF7F1;border:2px solid #C8342A;border-radius:12px">${pin}</div>
+        <p style="font-size:12px;color:#9A968E;margin-top:22px">Didn't ask for this? Ignore it. Nothing is deleted without this code.</p>
+      </div>`
+    })
+  });
+  if (!r.ok) throw new Error('resend ' + r.status + ': ' + (await r.text()));
 }
 
 async function sendPin(env, email, pin) {
@@ -482,22 +570,45 @@ async function verifyCode(req, env, cors) {
      A correct code is proof of inbox access, so it always wins. The
      counters exist to cap GUESSING, and guessing is what the !hit branch
      below does — they belong there, not in front of the door. */
-  const w = currentWindow();
-  let hit = false;
-  for (let i = 0; i <= GRACE; i++) {
-    if (safeEqual(code, await pinFor(env, e, w - i))) { hit = true; break; }
+  /* The live code decides, in one step, inside the address's own object:
+     no code, expired, used, or 5 wrong tries is "dead"; otherwise right or
+     wrong, counted exactly. If the object cannot be reached the answer is
+     "try again", never a guess. */
+  /* Is this guesser allowed to COUNT against the code? Over the per-IP
+     lock, or over either atomic limiter, a wrong guess is refused without
+     touching the code's five tries (v1.52.0 review: otherwise a throttled
+     stranger could still kill every code the owner asks for). A right
+     code is never refused for this, so a watch party on one WiFi, or a
+     stranger hammering the address, cannot keep the owner out. */
+  const allowed = ipTries < MAX_IP_ATTEMPTS &&
+    (await rateOk(env.PINS_LIMITER, `pinip:${ip}`)) &&
+    (await rateOk(env.PINS_LIMITER, `pin:${e}`));
+
+  let res;
+  try {
+    res = await box(env, e, 'check', { h: await codeHash(env, e, code), now: Date.now(), count: allowed });
+  } catch (err) {
+    console.error('code check failed', String(err));
+    return json({ error: 'try_again' }, 503, cors);
   }
+  const hit = res && res.ok === true;
 
   if (!hit) {
-    // Both atomic limits live HERE, where they throttle GUESSING and can
-    // never stand between someone and their own correct code.
-    if (!(await rateOk(env.PINS_LIMITER, `pin:${e}`)) ||
-        !(await rateOk(env.PINS_LIMITER, `pinip:${ip}`))) {
-      return json({ error: 'too_many' }, 429, cors);
+    // Dead (expired, used, replaced, never asked for) or killed by this 5th
+    // wrong try: the player needs a new code. Clear the 45s cooldown so the
+    // next ask really sends one instead of saying "already on its way".
+    const left = Math.max(0, Number(res && res.left) || 0);
+    const dead = (res && res.dead) || (!(res && res.uncounted) && left === 0);
+    if (dead) {
+      await env.PINS.delete(`rl:${e}`).catch(() => {});
+      return json({ error: 'code_dead' }, 400, cors);
     }
-    if (tries >= MAX_ATTEMPTS)      return json({ error: 'locked' }, 429, cors);
-    if (ipTries >= MAX_IP_ATTEMPTS) return json({ error: 'locked' }, 429, cors);
-    const left = Math.max(0, MAX_ATTEMPTS - (tries + 1));
+    if (res && res.uncounted) {
+      return json({ error: ipTries >= MAX_IP_ATTEMPTS ? 'locked' : 'too_many' }, 429, cors);
+    }
+    // The per-address limit lives in the code itself (5 wrong and it dies),
+    // exact under parallel guessing. The KV counter stays for the per-IP
+    // cap across many addresses.
     await Promise.all([
       bump(env, `att:${e}`, tries),
       bump(env, `attip:${ip}`, ipTries),
@@ -515,6 +626,9 @@ async function verifyCode(req, env, cors) {
   await Promise.all([
     env.PINS.delete(`att:${e}`).catch(() => {}),
     env.PINS.delete(`attip:${ip}`).catch(() => {}),
+    // The code is used up, so the 45s cooldown no longer protects a live
+    // code. Clear it so signing out and straight back in can get a new one.
+    env.PINS.delete(`rl:${e}`).catch(() => {}),
   ]);
 
   const uid = 'u_' + (await sha(e)).slice(0, 24);         // stable per address
@@ -529,8 +643,11 @@ async function verifyCode(req, env, cors) {
   const token = await mintToken(env, uid, e);
 
   const sid = crypto.randomUUID();
-  await env.SESSIONS.put(`s:${sid}`, JSON.stringify({ uid, email: e }),
+  /* v1.84.0 `at`: when this sign-in began, so deleting the account can
+     end every sign-in made before it (sv:{uid}), on every phone. */
+  await env.SESSIONS.put(`s:${sid}`, JSON.stringify({ uid, email: e, at: Date.now() }),
                          { expirationTtl: SESSION_TTL });
+  await keepAddress(env, uid, e);
 
   return json({ token, uid }, 200,
     { ...cors, 'Set-Cookie': cookie(sid, SESSION_TTL) });
@@ -596,6 +713,50 @@ async function bump(env, key, from) {
   }
 }
 
+/* v1.56.0 The address a player signs in with, kept where only this Worker
+   can read it, so a commissioner's nudge can reach someone whose alerts
+   are off. Written only when missing or changed, so an app open costs one
+   read and no write. Never fails a sign-in. */
+async function keepAddress(env, uid, email) {
+  try {
+    if (!uid || !email) return;
+    if ((await env.SESSIONS.get(`em:${uid}`)) !== email) await env.SESSIONS.put(`em:${uid}`, email);
+  } catch (e) { console.error('keep address', String(e)); }
+}
+
+/* v1.86.0 ONE TIME, AFTER THE SWITCH TO THE NEW DESK (Lee, Dec 9 2026).
+   keepAddress runs at each sign-in and each app open, so a player who
+   has not opened the app since the switch has no address here, and a
+   nudge could not email them when their alerts are off. Those are the
+   players a nudge is for. Their sessions already hold the address, so
+   copy it across once: only where none is kept, never over a newer one.
+   A page of sessions per run; the flag stops it once the list is done. */
+export const BACKFILL_FLAG = 'embf:done';
+export async function backfillAddresses(env) {
+  if (!env.SESSIONS || typeof env.SESSIONS.list !== 'function') return 0;
+  if (await env.SESSIONS.get(BACKFILL_FLAG)) return 0;
+  const cursor = (await env.SESSIONS.get('embf:cursor')) || undefined;
+  const page = await env.SESSIONS.list({ prefix: 's:', cursor, limit: 200 });
+  let wrote = 0, failed = 0;
+  for (const k of page.keys || []) {
+    try {
+      const raw = await env.SESSIONS.get(k.name);
+      let v = null;
+      try { v = JSON.parse(raw || 'null'); } catch { continue; }   // a damaged row is skipped, not retried
+      if (!v || !v.uid || !v.email || !validEmail(v.email)) continue;
+      if (await env.SESSIONS.get(`em:${v.uid}`)) continue;
+      // A sign-in ended by Delete my account (or Sign out everywhere) brings nothing back.
+      if (await signedOutBefore(env, v.uid, v.at)) continue;
+      await env.SESSIONS.put(`em:${v.uid}`, v.email); wrote++;
+    } catch { failed++; /* one bad read never stops the rest; the page is done again next run */ }
+  }
+  // v1.86.0 (audit finding 12): a page with a failed read is done again by the next run.
+  if (failed) return wrote;
+  if (page.list_complete || !page.cursor) { await env.SESSIONS.put(BACKFILL_FLAG, String(Date.now())); await env.SESSIONS.delete('embf:cursor'); }
+  else await env.SESSIONS.put('embf:cursor', page.cursor, { expirationTtl: 24 * 3600 });
+  return wrote;
+}
+
 /* ---------- 3. silent re-auth ---------- */
 async function session(req, env, cors) {
   const sid = readCookie(req);
@@ -603,13 +764,27 @@ async function session(req, env, cors) {
 
   const raw = await env.SESSIONS.get(`s:${sid}`);
   if (!raw) return json({ error: 'no_session' }, 401, cors);
-  const { uid, email } = JSON.parse(raw);
+  const { uid, email, at } = JSON.parse(raw);
+  if (await signedOutBefore(env, uid, at)) {
+    await env.SESSIONS.delete(`s:${sid}`);
+    /* its own word, so the phone also drops its database sign-in */
+    return json({ error: 'signed_out' }, 401, { ...cors, 'Set-Cookie': cookie('', 0) });
+  }
 
   // Slide the window: active players never get logged out.
   await env.SESSIONS.put(`s:${sid}`, raw, { expirationTtl: SESSION_TTL });
+  await keepAddress(env, uid, email);
 
   return json({ token: await mintToken(env, uid, email), uid }, 200,
     { ...cors, 'Set-Cookie': cookie(sid, SESSION_TTL) });
+}
+
+/** v1.84.0 true when this sign-in began before the account was signed out
+    everywhere (delete account writes sv:{uid}). A sign-in from before v1.84
+    has no `at`, so it counts as older than any cut. */
+async function signedOutBefore(env, uid, at) {
+  const cut = await env.SESSIONS.get(`sv:${uid}`);
+  return !!cut && (+at || 0) < +cut;
 }
 
 async function logout(req, env, cors) {

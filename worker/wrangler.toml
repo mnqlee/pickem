@@ -1,10 +1,19 @@
-﻿name = "poolsheet-auth"
+name = "poolsheet-auth"
 main = "auth.js"
 compatibility_date = "2025-01-01"
 
 [vars]
 APP_ORIGIN = "https://nflweeklypickem.com"
 FROM_EMAIL = "picks@nflweeklypickem.com"
+# v1.47.0, the league desk (worker/league.js). GCP_PROJECT is the live
+# Firebase project: the desk writes pools with the admin key.
+GCP_PROJECT = "pickem-c0d06"
+SEASON = "2026"
+# v1.85.0 (Lee, Dec 9 2026): live moves onto the league build mid-season
+# with everyone in one pool. Until next season the desk starts no new
+# league and seats nobody in a public pool. Change to "true" (or remove)
+# to open them.
+LEAGUES_OPEN = "false"
 
 [[kv_namespaces]]
 binding = "PINS"
@@ -15,15 +24,10 @@ binding = "SESSIONS"
 id = "15a1d88c2a5045fcacae2f207d09b401"
 
 # ---------- RATE LIMITING ----------
-# KV cannot do this job. Its counters are a read-modify-write, so guesses
-# fired in parallel all read the same value and land on 1 instead of N —
-# which caps a person retrying by hand but does nothing about a script.
-# These bindings are atomic and evaluated at the edge, and because they
-# live here they deploy WITH the Worker instead of waiting on a dashboard
-# rule somebody has to remember to create.
-#
-# PINS_LIMITER guards PIN guessing; SEND_LIMITER stops the mailer being
-# used to flood an inbox.
+# Atomic, evaluated at the edge, and deployed WITH the Worker.
+# PINS_LIMITER guards code guessing (and every desk action); SEND_LIMITER
+# stops the mailer being used to flood an inbox; REPORT_LIMITER (v1.71.0)
+# two problem reports a minute per person.
 [[unsafe.bindings]]
 name = "PINS_LIMITER"
 type = "ratelimit"
@@ -36,10 +40,34 @@ type = "ratelimit"
 namespace_id = "1002"
 simple = { limit = 6, period = 60 }
 
-# secrets, set with `wrangler secret put NAME`:
-#   SA_JSON      the Firebase service account JSON, pasted whole
-#   RESEND_KEY   your Resend API key
+[[unsafe.bindings]]
+name = "REPORT_LIMITER"
+type = "ratelimit"
+namespace_id = "1003"
+simple = { limit = 2, period = 60 }
+
+# secrets, set with `wrangler secret put NAME` (already set on live unless noted):
+#   SA_JSON       the Firebase service account JSON
+#   RESEND_KEY    the Resend API key
+#   the owner's address list, NEW for v1.85.0 (see the top of league.js)
 
 [[routes]]
 pattern = "nflweeklypickem.com/api/*"
 zone_name = "nflweeklypickem.com"
+
+# ---------- SIGN-IN CODES (v1.52.0) ----------
+# One Durable Object per address holds that address's live code (as a
+# hash). Keep these two blocks even if auth.js is ever rolled back:
+# Cloudflare will not deploy a Worker that drops a Durable Object class.
+[[durable_objects.bindings]]
+name = "CODES"
+class_name = "CodeBox"
+
+[[migrations]]
+tag = "v1-codes"
+new_sqlite_classes = ["CodeBox"]
+
+# v1.56.0: every ten minutes, send the nudge alerts that waited for 7 AM,
+# and (v1.57.0) check whether scoring is stuck (league.js checkHealth).
+[triggers]
+crons = ["*/10 * * * *"]

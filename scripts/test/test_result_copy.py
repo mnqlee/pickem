@@ -18,6 +18,7 @@ sys.modules["firebase_admin"].firestore = sys.modules["firebase_admin.firestore"
 sys.modules["firebase_admin"].messaging = sys.modules["firebase_admin.messaging"]
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))   # score_week imports its sibling scripts (standings_doc)
 spec = importlib.util.spec_from_file_location(
     "sw", os.path.join(HERE, "..", "score_week.py"))
 sw = importlib.util.module_from_spec(spec)

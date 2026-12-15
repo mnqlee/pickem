@@ -1,4 +1,4 @@
-/* A refresh never shows a signed-in player the sign-up form (v1.44.8).
+/* A refresh never shows a signed-in player the sign-up form (v1.45.3).
 
    Lee, on the test copy: "It flashed out to sign in screen then waits a
    few seconds then goes back into the refreshed window." Cause: the page

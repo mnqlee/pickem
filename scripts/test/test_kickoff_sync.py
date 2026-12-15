@@ -27,7 +27,9 @@ for a in ("credentials", "firestore", "messaging"):
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 sys.path.insert(0, HERE); sys.path.insert(0, SCRIPTS)
+import fakestore
 from fakestore import FakeFirestore
+sys.modules["firebase_admin.firestore"].DELETE_FIELD = fakestore.DELETE_FIELD
 
 SRC = open(os.path.join(SCRIPTS, "score_week.py"), encoding="utf-8").read()
 UTC = timezone.utc
@@ -95,7 +97,13 @@ def run(sw):
     sw.requests.get = lambda url, params=None, timeout=None: Resp({"events": events if params.get("week") == 12 else []})
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
+        # v1.85.0 the new build: the app reads the one-document schedule and
+        # each week's reveals document, so a moved kickoff must reach both.
+        from schedule_doc import build_schedule
+        build_schedule(db, "2026")
         sw.pull_lines(db, "2026", 12, now=NOW)
+        sw.flush_schedule(db, "2026")
+        sw.flush_moved(db, "2026")
     return db, out.getvalue(), before
 
 
@@ -125,10 +133,57 @@ def suite(sw):
     ok("a pick keeps its team and stake", P("P1", "u1", "LATER_A").get("winner") == "A" and P("P1", "u1", "LATER_A").get("weight") == 3)
     ok("picks for a game that did not move are untouched", all(P(p, u, "SAME_A").get("revealAt") == NOW + 4 * D for p in ("P1", "P2") for u in ("u1", "u2")))
     tb = db.collection("pools").document("P2").collection("tiebreaks").document("u1_12").get().to_dict() or {}
-    ok("a tiebreak guess on a moved game is sealed until the new time too", tb.get("revealAt") == NOW + 3 * D + 4 * H and tb.get("total") == 44, tb)
+    # v1.86.0 a guess always follows the week's LAST game (here the Saturday game still at its stand-in time).
+    ok("a tiebreak guess follows the week's last game and its time", tb.get("gameId") == "2026_W12_TBD_A" and tb.get("revealAt") == NOW + 5 * D and tb.get("total") == 44, tb)
+    ok("v1.86.0 a moved game's mark comes off once its picks are sealed", "repin" not in G("LATER_A") and "repin" not in G("EARLY_A"), [G("LATER_A"), G("EARLY_A")])
+
+    # v1.86.0 (Fable's pre-switch audit, finding 1): a run that stops right
+    # after moving a kickoff, before the picks are sealed or the schedule
+    # document is written. The next healthy run must finish the job.
+    db2, events2 = world()
+    sw.requests.get = lambda url, params=None, timeout=None: Resp({"events": events2 if params.get("week") == 12 else []})
+    import repin_reveals
+    real = repin_reveals.repin
+    def boom(*a, **k): raise RuntimeError("job cancelled")
+    out2 = io.StringIO()
+    with contextlib.redirect_stdout(out2):
+        from schedule_doc import build_schedule
+        build_schedule(db2, "2026")
+        repin_reveals.repin = boom
+        crashed, priced = False, None
+        try:
+            priced = sw.pull_lines(db2, "2026", 12, now=NOW)
+        except RuntimeError:
+            crashed = True
+        finally:
+            repin_reveals.repin = real
+        G2a = (db2.collection("seasons").document("2026").collection("games").document("2026_W12_LATER_A").get().to_dict() or {})
+        sw.SCHEDULE_PATCHES.clear(); sw.MOVED_WEEKS.clear()      # a new job starts empty
+        sw.pull_lines(db2, "2026", 12, now=NOW)
+        sw.flush_schedule(db2, "2026")
+        sw.flush_moved(db2, "2026")
+    G2 = lambda gid: (db2.collection("seasons").document("2026").collection("games").document(f"2026_W12_{gid}").get().to_dict() or {})
+    P2 = lambda pool, uid, gid: (db2.collection("pools").document(pool).collection("picks").document(f"{uid}_2026_W12_{gid}").get().to_dict() or {})
+    s2 = (db2.collection("seasons").document("2026").collection("meta").document("schedule").get().to_dict() or {})
+    sg2 = {x.get("id"): x for x in (s2.get("games") or [])}
+    ok("v1.86.0 after a run that stopped mid-move, the next run seals every pick to the new time",
+       all(P2(p, u, "LATER_A").get("revealAt") == NOW + 3 * D + 4 * H for p in ("P1", "P2") for u in ("u1", "u2")), [P2("P1", "u1", "LATER_A")])
+    ok("v1.86.0 and the schedule document gets the new time, so picks for that game save again",
+       (sg2.get("2026_W12_LATER_A") or {}).get("kickoff") == NOW + 3 * D + 4 * H, sg2.get("2026_W12_LATER_A"))
+    ok("v1.86.0 and the marks come off", "repin" not in G2("LATER_A") and "repin" not in G2("EARLY_A"), [G2("LATER_A")])
+    ok("v1.86.1 a seal that fails does not stop the run (lines still priced, the error said), and the mark stays for next time",
+       not crashed and priced is not None and priced > 0 and G2a.get("repin") is True and "::error::sealing picks" in out2.getvalue(), [crashed, priced, G2a.get("repin")])
     ok("spreads still refresh as before, and a game with no line keeps its old one", G("SAME_A").get("spread") == "KC -3" and G("LATER_A").get("spread") == "OLD")
     ok("it says which games moved", "2 kickoff(s) moved" in text and "LATER_A" in text and "EARLY_A" in text, text[-400:])
-    ok("no em dash in anything printed", "—" not in text)
+    ok("no em dash in anything printed", "\u2014" not in text)
+    sched = (db.collection("seasons").document("2026").collection("meta").document("schedule").get().to_dict() or {})
+    sg = {x.get("id"): x for x in (sched.get("games") or [])}
+    ok("v1.85.0 the one-document schedule carries the moved times",
+       (sg.get("2026_W12_LATER_A") or {}).get("kickoff") == NOW + 3 * D + 4 * H and (sg.get("2026_W12_EARLY_A") or {}).get("kickoff") == NOW + 3 * D
+       and (sg.get("2026_W12_SAME_A") or {}).get("kickoff") == NOW + 4 * D, [sg.get("2026_W12_LATER_A")])
+    rv = db.collection("pools").document("P1").collection("reveals").document("12").get()
+    ok("v1.85.0 the week's reveals document is rebuilt after a move", rv.exists and "reveals rebuilt for moved kickoff(s): week(s) 12" in text, text[-300:])
+    ok("v1.85.0 the moved weeks are cleared once rebuilt", not sw.MOVED_WEEKS, sw.MOVED_WEEKS)
     return res
 
 
@@ -138,9 +193,18 @@ BREAKS = [
     ("K3", "our own kickoff is not checked", "old <= now or new <= now", "new <= now", ["a game already started here is left alone"]),
     ("K4", "a time in the past is taken", "old <= now or new <= now", "old <= now", ["a new time already in the past is left alone"]),
     ("K5", "every tiny change is written", "    if abs((new - old).total_seconds()) < 60:\n        return False\n", "", ["a change under a minute is left alone"]),
-    ("K6", "picks are not re-sealed", "        report(repin(db, sid, only=moved, now=now), True)", "        pass", ["every pick for a moved game, in every league, is sealed until the new time", "a tiebreak guess on a moved game is sealed until the new time too"]),
-    ("K7", "the whole game is replaced", 'col.document(gid).set({"kickoff": new}, merge=True)', 'col.document(gid).set({"kickoff": new})', ["nothing else on a moved game changes"]),
+    ("K6", "picks are not re-sealed", "        report(repin(db, sid, only=moved, now=now), True)", "        pass", ["every pick for a moved game, in every league, is sealed until the new time"]),
+    ("K7", "the whole game is replaced", 'col.document(gid).set({"kickoff": new, "repin": True}, merge=True)', 'col.document(gid).set({"kickoff": new, "repin": True})', ["nothing else on a moved game changes"]),
     ("K8", "the kickoff is never followed", "            follow_kickoff(col, gid, docs[gid], ev, c, moved, now)\n", "", ["a game moved later takes ESPN's new time", "a game moved earlier takes ESPN's new time"]),
+    ("K10", "the schedule document keeps the old time", '    SCHEDULE_PATCHES.setdefault(gid, {})["kickoff"] = new\n', "", ["v1.85.0 the one-document schedule carries the moved times"]),
+    ("K11", "the reveals document is not rebuilt", "        MOVED_WEEKS.add(int(game[\"wk\"]))\n", "        pass\n", ["v1.85.0 the week's reveals document is rebuilt after a move"]),
+    ("K12", "moved weeks never cleared", "    MOVED_WEEKS.clear()\n    if not weeks:", "    if not weeks:", ["v1.85.0 the moved weeks are cleared once rebuilt"]),
+    ("K13", "an unfinished move is not picked up again", "            if g.get(\"repin\") is True:\n                moved.add(gid)\n", "            if False:\n                moved.add(gid)\n", ["v1.86.0 after a run that stopped mid-move, the next run seals every pick to the new time"]),
+    ("K14", "the schedule is not repaired from the games", "                SCHEDULE_PATCHES.setdefault(gid, {}).setdefault(\"kickoff\", g[\"kickoff\"])\n", "                pass\n", ["v1.86.0 and the schedule document gets the new time, so picks for that game save again"]),
+    ("K15", "the mark never comes off", "            col.document(gid).set({\"repin\": firestore.DELETE_FIELD}, merge=True)\n", "            pass\n", ["v1.86.0 a moved game's mark comes off once its picks are sealed", "v1.86.0 and the marks come off"]),
+    ("K16", "no mark is written", 'col.document(gid).set({"kickoff": new, "repin": True}, merge=True)', 'col.document(gid).set({"kickoff": new}, merge=True)', ["v1.86.0 after a run that stopped mid-move, the next run seals every pick to the new time"]),
+    ("K17", "a failed seal stops the run", "        except Exception as e:\n            print(f\"::error::sealing picks", "        except ZeroDivisionError as e:\n            print(f\"::error::sealing picks", ["v1.86.1 a seal that fails does not stop the run (lines still priced, the error said), and the mark stays for next time"]),
+    ("K18", "the marks come off even when the seal failed", "        else:\n            # Sealed: the marks come off", "        if True:\n            # Sealed: the marks come off", ["v1.86.1 a seal that fails does not stop the run (lines still priced, the error said), and the mark stays for next time"]),
     ("K9", "games without odds are skipped before the kickoff check", "            follow_kickoff(col, gid, docs[gid], ev, c, moved, now)\n            if not odds:\n                continue",
      "            if not odds:\n                continue\n            follow_kickoff(col, gid, docs[gid], ev, c, moved, now)", ["a game moved later takes ESPN's new time"]),
 ]

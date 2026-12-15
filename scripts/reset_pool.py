@@ -23,7 +23,9 @@ from firebase_admin import credentials, firestore
 # Every subcollection anything writes under a pool. If you add one,
 # add it here or reset_pool will leave orphans behind.
 SUBS = ["picks", "tiebreaks", "standings", "members",
-        "private", "reminders", "snapshots", "config", "archive"]
+        "private", "reminders", "snapshots", "config", "archive",
+        "reveals",       # v1.46.0: week documents of revealed picks (reveal_doc.py)
+        "progress"]      # v1.53.0: who has picked, one document per week
 
 
 def wipe(col, dry, label):

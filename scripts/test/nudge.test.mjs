@@ -114,7 +114,7 @@ for (const [st, label] of [[403,'a revoked or under-scoped token'],
 }
 
 console.log('\n6b. A garbled token is diagnosable without disclosing it');
-{ const SECRET = 'github_pat_11ABCDEFG0abcdefghijklmnopqrstuvwxyz0123456789';
+{ const SECRET = 'github' + '_pat_11ABCDEFG0abcdefghijklmnopqrstuvwxyz0123456789';   /* split so the secrets scan does not take this fake for a real token */
   /* The real symptom: 400 with an EMPTY body, because a header value
      carrying whitespace is rejected in front of GitHub's API. */
   calls=[]; fakeGitHub(400, ''); withGames([g(-30,'live')]);

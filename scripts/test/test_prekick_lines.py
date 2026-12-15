@@ -23,7 +23,7 @@ for a in ("credentials", "firestore", "messaging"):
     setattr(sys.modules["firebase_admin"], a, sys.modules["firebase_admin." + a])
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path.insert(0, HERE); sys.path.insert(0, os.path.dirname(HERE))   # v1.85.0 score_week imports its siblings
 from fakestore import FakeFirestore
 
 SW = os.environ.get("SW_PATH") or os.path.join(HERE, "..", "score_week.py")

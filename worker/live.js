@@ -221,6 +221,36 @@ async function fsPatch(env, path, fields) {
   if (!r.ok) throw new Error(`patch ${path}: ${r.status} ${await r.text()}`);
 }
 
+/* v1.76.0 ITEM 22: the week's scores in ONE document,
+   seasons/{season}/live/{wk}, {wk, games: {gameId: {status, awayScore,
+   homeScore, winner}}}. Phones listen to it instead of every game of the
+   week (liveWeek in firebase-init.js). Only the named games' entries are
+   touched (a field mask per game), so this and score_week.py's
+   sync_live() never overwrite each other's games. An entry given as null
+   is removed (a game ESPN has back as not started). */
+const LIVE_FIELDS = ['status', 'awayScore', 'homeScore', 'winner'];
+function liveEntry(g) {
+  if (!g || (g.status !== 'live' && g.status !== 'final')) return null;
+  const o = {};
+  for (const k of LIVE_FIELDS) if (k in g) o[k] = g[k];
+  return o;
+}
+async function fsPatchLive(env, season, wk, entries) {
+  const ids = Object.keys(entries);
+  if (!ids.length) return;
+  const t = await token(env);
+  const paths = ['wk', 'updatedAt', ...ids.map(id => 'games.`' + id + '`')];
+  const mask = paths.map(p => 'updateMask.fieldPaths=' + encodeURIComponent(p)).join('&');
+  const games = {};
+  for (const id of ids) if (entries[id]) games[id] = enc(entries[id]);
+  const r = await fetch(`${base(env)}/seasons/${season}/live/${wk}?${mask}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { wk: enc(wk), updatedAt: enc(new Date()), games: { mapValue: { fields: games } } } })
+  });
+  if (!r.ok) throw new Error(`patch live ${wk}: ${r.status} ${await r.text()}`);
+}
+
 async function fsGet(env, path) {
   const t = await token(env);
   const r = await fetch(`${base(env)}/${path}`, { headers: { Authorization: `Bearer ${t}` } });
@@ -303,6 +333,7 @@ async function scores(env) {
 
     const have = Object.fromEntries(
       live.filter(g => g.wk === wk).map(g => [g._id, g]));
+    const liveOut = {};      // v1.76.0 this week's changed games, for the scores document
 
     for (const ev of data.events || []) {
       try {
@@ -366,12 +397,39 @@ async function scores(env) {
         }
         if (Object.entries(patch).every(([k, v]) => old[k] === v)) continue;
         await fsPatch(env, `seasons/${season}/games/${gid}`, patch);
+        have[gid] = { ...old, ...patch };      // what the game document now holds
+        liveOut[gid] = liveEntry(have[gid]);
         changed++;
       } catch (e) {
         // One bad event must not cost the rest of the slate its scores.
         console.log('score event failed', wk, String(e));
       }
     }
+    /* After the games themselves, never instead of them, and never able to
+       cost a score: a missed write here is put right by the next
+       score_week.py run, and phones read the games when it is missing. */
+    /* REVIEW v1.76.0: AND IT HEALS ITSELF. Patching only this minute's
+       changes left the document wrong for good after one failed write (the
+       game document already matched ESPN, so nothing wrote it again), and a
+       Worker deployed mid-window left out every game that had not changed
+       since. So once a run per week it reads the document (one read, here,
+       not per phone) and writes every game in the window whose entry
+       differs from its game document, not only the ones changed now. */
+    try {
+      const doc = await fsGet(env, `seasons/${season}/live/${wk}`);
+      const cur = doc && Number(doc.wk) === Number(wk) && doc.games && typeof doc.games === 'object' ? doc.games : null;
+      const fix = { ...liveOut };
+      for (const [gid, g] of Object.entries(have)) {
+        if (gid in fix) continue;
+        const want = liveEntry(g), got = cur ? cur[gid] : undefined;
+        if (want == null) { if (got != null) fix[gid] = null; continue; }
+        if (!got || LIVE_FIELDS.some(k => (k in want) && got[k] !== want[k])) fix[gid] = want;
+      }
+      /* Never create the document just to say "nothing here" (a lone null):
+         a missing document is what tells phones to read the games. */
+      if (!doc && Object.values(fix).every(v => v == null)) { /* nothing */ }
+      else await fsPatchLive(env, season, wk, fix);
+    } catch (e) { console.log('live doc not updated', wk, String(e)); }
   }
   if (unmatched.length) console.log('NO MATCHING GAME:', unmatched.join(', '));
   // Phones hold onSnapshot listeners on these documents, so the Grid
@@ -728,8 +786,29 @@ async function remind(env, dry = false) {
       stillOpen[w] = (await fsQuery(env, `/seasons/${season}`, 'games',
         [['wk', 'EQUAL', w]])).filter(g => g.kickoff.getTime() > now);
     }
-    const picks = {};
+    /* v1.53.0 WHO HAS PICKED. Each player's own app keeps one field on
+       pools/{id}/progress/{wk}: the games they have a pick in. Reading
+       that one document per week replaces reading every pick in the
+       league on every five-minute run.
+
+       It is self-reported, so it is used only to SKIP. A reminder is sent
+       only after the real picks say it is due (realPicks below, read at
+       most once per week per run, and only when someone is about to be
+       reminded). A player with no entry has not opened the new app this
+       week: they are treated as "check the real picks", never as
+       "no picks". */
+    const claimed = {};
     for (const w of weeks) {
+      claimed[w] = await fsGet(env, `pools/${pid}/progress/${w}`) || {};
+    }
+    const said = (w, uid) => {
+      const v = claimed[w] && claimed[w][uid];
+      return typeof v === 'string' ? new Set(v ? v.split(',') : []) : null;
+    };
+    const realCache = {};
+    const realPicks = async w => {
+      if (realCache[w]) return realCache[w];
+      const picks = {};
       for (const p of await fsQuery(env, `/pools/${pid}`, 'picks', [['wk', 'EQUAL', w]])) {
         /* A cleared pick is stored as a tombstone (winner: null) because
            picks can never be deleted. Counting one as a pick meant the
@@ -741,7 +820,8 @@ async function remind(env, dry = false) {
         if (p.winner == null) continue;
         (picks[p.uid] ||= new Set()).add(p.gameId);
       }
-    }
+      return (realCache[w] = picks);
+    };
 
     for (const [tier, lo, hi, urgent] of TIERS) {
       const inTier = upcoming.filter(g => {
@@ -786,9 +866,9 @@ async function remind(env, dry = false) {
           /* UNPICKED IN THE WHOLE BUNCH, which is the number the message
              carries, and also the test for whether to send at all: a
              bunch you have finished is never mentioned again. */
-          const mine0 = picks[uid] || new Set();
-          const missing = inSlate.filter(g => !mine0.has(g._id));
-          if (!missing.length) continue;
+          // Their own app says this bunch is done: nothing to send.
+          const claim = said(wk, uid);
+          if (claim && inSlate.every(g => claim.has(g._id))) continue;
 
           const tz = info.tz || 'America/New_York';
           if (!urgent && quiet(tz)) continue;
@@ -799,6 +879,10 @@ async function remind(env, dry = false) {
           const key = `r:${pid}:${uid}:${wk}:${slate}:${tier}`;
           if (await env.SESSIONS.get(key)) continue;
 
+          /* About to send: the real picks decide, and give the number. */
+          const mine0 = (await realPicks(wk))[uid] || new Set();
+          const missing = inSlate.filter(g => !mine0.has(g._id));
+          if (!missing.length) continue;
           const n = missing.length;
           const { title, body } = compose(tier, slate, info.name,
             n, slateTotal, when(firstKick, tz), mins);

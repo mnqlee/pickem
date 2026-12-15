@@ -38,6 +38,16 @@
         { "fieldPath": "uid", "order": "ASCENDING" },
         { "fieldPath": "wk", "order": "ASCENDING" }
       ]
+    },
+    {
+      "//": "v1.60.0 myPicks(): only the picks written since this phone last read them (two equalities and updatedAt >). Until this is built the app reads the week whole, as before.",
+      "collectionGroup": "picks",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "uid", "order": "ASCENDING" },
+        { "fieldPath": "wk", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

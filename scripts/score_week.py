@@ -12,6 +12,10 @@ recomputes from scratch each time rather than accumulating.
 import argparse, json, os, sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+# v1.60.0 read fix: the season's standings as one document (written in each
+# league's scoring batch). Imported here, not inside the loop, so a missing
+# file stops the run before any league is touched instead of failing them all.
+from standings_doc import pending_write
 from zoneinfo import ZoneInfo
 
 import requests
@@ -60,6 +64,62 @@ def pay(rank, n):
     return max(0, min(n, raw))
 
 
+# Every change written to a game document this run, by game id, so the
+# one-document schedule (scripts/schedule_doc.py) can be patched once at
+# the end instead of re-read. See flush_schedule().
+SCHEDULE_PATCHES = {}
+# v1.85.0 the weeks whose kickoff this run moved (follow_kickoff), so their
+# reveals documents are rebuilt once at the end (flush_moved).
+MOVED_WEEKS = set()
+
+
+def flush_schedule(db, season):
+    """Bring seasons/{sid}/meta/schedule up to date with this run's writes.
+
+    Never allowed to fail the run: the app falls back to reading the games
+    collection when the document is missing, and reads any underway week
+    live regardless, so a missed patch costs reads, never correctness."""
+    if not SCHEDULE_PATCHES:
+        return
+    try:
+        from schedule_doc import patch_schedule
+        sid, _y, _t = season_parts(season)
+        how = patch_schedule(db, sid, SCHEDULE_PATCHES)
+        print(f"  schedule doc: {how} ({len(SCHEDULE_PATCHES)} game(s))")
+    except Exception as e:
+        print(f"  !! schedule doc not updated: {e}")
+    SCHEDULE_PATCHES.clear()
+
+
+def flush_reveals(db, season, week):
+    """Bring each pool's pools/{pool}/reveals/{week} up to date
+    (scripts/reveal_doc.py). Same promise as flush_schedule: never fails the
+    run. The app reads anything the document does not cover live, so a
+    missed update costs reads, never correctness."""
+    try:
+        from reveal_doc import build_season
+        sid, _y, _t = season_parts(season)
+        build_season(db, season, sid, [week])
+    except Exception as e:
+        print(f"  !! reveals doc not updated: {e}")
+
+
+def flush_moved(db, season, done=()):
+    """v1.85.0 rebuild the reveals document of every week whose kickoff this
+    run moved, except weeks already rebuilt (done). Never fails the run."""
+    weeks = sorted(w for w in MOVED_WEEKS if w not in set(done))
+    MOVED_WEEKS.clear()
+    if not weeks:
+        return
+    try:
+        from reveal_doc import build_season
+        sid, _y, _t = season_parts(season)
+        build_season(db, season, sid, weeks)
+        print(f"  reveals rebuilt for moved kickoff(s): week(s) {', '.join(map(str, weeks))}")
+    except Exception as e:
+        print(f"  !! reveals doc not updated after a moved kickoff: {e}")
+
+
 # ---------- 1. refresh scores ----------
 def pull_scores(db, season, week):
     sid, year, stype = season_parts(season)
@@ -74,7 +134,7 @@ def pull_scores(db, season, week):
     current = {d.id: d.to_dict() for d in col.where("wk", "==", week).stream()}
     updated = 0
 
-    unmatched = []
+    unmatched, matched = [], 0
     for ev in r.json().get("events", []):
         # ONE BAD EVENT MUST NOT COST THE WHOLE WEEK ITS SCORES.
         # Every subscript below is a guess about ESPN's shape, and this
@@ -111,6 +171,7 @@ def pull_scores(db, season, week):
         if old is None:
             unmatched.append(gid)
             continue
+        matched += 1
 
         # A POSTPONED GAME IS NOT A 0-0 FINAL.
         #
@@ -146,10 +207,34 @@ def pull_scores(db, season, week):
                 patch["winner"] = home if h > a else (away if a > h else None)
 
         if any(old.get(k) != v for k, v in patch.items()):
+            # When it went final, for the owner's "final but not scored" check.
+            if patch["status"] == "final" and old.get("status") != "final" and not old.get("finalAt"):
+                patch["finalAt"] = datetime.now(timezone.utc)
             col.document(gid).set(patch, merge=True)
+            SCHEDULE_PATCHES.setdefault(gid, {}).update(patch)
+            current[gid] = {**old, **patch}
             updated += 1
 
     print(f"  {updated} game(s) changed")
+    # v1.76.0 the week's one-document scores (scripts/live_doc.py). Never
+    # fails the run: the app reads the games themselves when it is missing.
+    try:
+        from live_doc import sync_live
+        n = sync_live(db, sid, week, current, delete_field=firestore.DELETE_FIELD)
+        if n:
+            print(f"  live doc: {n} game(s) written")
+    except Exception as e:
+        print(f"  !! live doc not updated: {e}")
+    # The heartbeat (Safety, v1.57.0): ESPN answered, at least one game
+    # matched, and none failed to match. The owner's stale-score check reads
+    # it. A pull that matched nothing (ESPN renamed a team, or sent no
+    # games) is not a heartbeat: it must go stale so somebody looks. Kept
+    # out of seasons/, which players can read.
+    if matched and not unmatched:
+        try:
+            db.collection("ops").document(f"scores_{sid}").set({"at": datetime.now(timezone.utc), "week": week})
+        except Exception as e:
+            print(f"  !! could not write the scores heartbeat: {e}")
     if unmatched:
         # Loud, because this is the failure that quietly ends a week.
         print(f"  !! NO MATCHING GAME for {len(unmatched)}: {', '.join(unmatched)}")
@@ -184,6 +269,12 @@ def pull_lines(db, season, week, counts=None, now=None):
         # nothing but a spread, with no wk and no kickoff.
         docs = {d.id: (d.to_dict() or {}) for d in col.where("wk", "==", wk).stream()}
         known = {gid: g.get("spread") or "" for gid, g in docs.items()}
+        # A move an earlier run made but did not finish sealing (see follow_kickoff).
+        for gid, g in docs.items():
+            if g.get("repin") is True:
+                moved.add(gid)
+                if g.get("wk") is not None:
+                    MOVED_WEEKS.add(int(g["wk"]))
         n = 0
         for ev in r.json().get("events", []):
             try:
@@ -207,7 +298,14 @@ def pull_lines(db, season, week, counts=None, now=None):
             if new != known[gid]:
                 print(f"    {by['away']} @ {by['home']}: {known[gid] or '(none)'} -> {new}")
             col.document(gid).set({"spread": new}, merge=True)
+            SCHEDULE_PATCHES.setdefault(gid, {})["spread"] = new
             n += 1
+        # The schedule document carries every kickoff this run saw. Only a
+        # difference is written (patch_schedule), so this costs nothing, and it
+        # puts right a time an earlier run changed but never got there.
+        for gid, g in docs.items():
+            if g.get("kickoff") is not None:
+                SCHEDULE_PATCHES.setdefault(gid, {}).setdefault("kickoff", g["kickoff"])
         print(f"  lines wk{wk}: {n} priced")
         total += n
         if counts is not None:
@@ -217,7 +315,18 @@ def pull_lines(db, season, week, counts=None, now=None):
     if moved:
         from repin_reveals import repin, report
         print(f"  {len(moved)} kickoff(s) moved: {', '.join(sorted(moved))}")
-        report(repin(db, sid, only=moved, now=now), True)
+        # v1.86.1 (Fable's switch-day review, 2.2): a seal that fails must not
+        # stop the run before scoring. The marks stay on, so the next run
+        # tries again; until then picks keep the old time, as after any one
+        # failed run before.
+        try:
+            report(repin(db, sid, only=moved, now=now), True)
+        except Exception as e:
+            print(f"::error::sealing picks to the moved kickoff(s) failed: {type(e).__name__}: {e}. The marks stay on; the next run tries again.")
+        else:
+            # Sealed: the marks come off (only now, so a failure keeps them).
+            for gid in sorted(moved):
+                col.document(gid).set({"repin": firestore.DELETE_FIELD}, merge=True)
     return total
 
 
@@ -252,7 +361,17 @@ def follow_kickoff(col, gid, game, ev, c, moved, now):
         return False
     if abs((new - old).total_seconds()) < 60:
         return False
-    col.document(gid).set({"kickoff": new}, merge=True)
+    # v1.86.0 (Fable's pre-switch audit, finding 1): marked until its picks
+    # are sealed to the new time, so a run that stops in between is finished
+    # by the next one (pull_lines picks the mark up) instead of never.
+    col.document(gid).set({"kickoff": new, "repin": True}, merge=True)
+    # v1.85.0 (moving live onto the new build): the one-document schedule
+    # the app reads must carry the new time too, and the week's reveals
+    # document is rebuilt (flush_moved) so it never covers a pick that can
+    # still change.
+    SCHEDULE_PATCHES.setdefault(gid, {})["kickoff"] = new
+    if game.get("wk") is not None:
+        MOVED_WEEKS.add(int(game["wk"]))
     moved.add(gid)
     print(f"    {gid}: kickoff moved {old.isoformat()} -> {new.isoformat()}")
     return True
@@ -349,232 +468,480 @@ def pre_kickoff_lines(db, season, now=None, pull=None):
 
 # ---------- 2. score every pool ----------
 def score_pools(db, season, week):
-    games = {d.id: d.to_dict()
-             for d in db.collection("seasons").document(str(season))
-                        .collection("games").where("wk", "==", week).stream()}
+    games = {}
+    for d in db.collection("seasons").document(str(season)) \
+               .collection("games").where("wk", "==", week).stream():
+        g = d.to_dict() or {}
+        # ONLY THE GAMES THE APP SHOWS (v1.46.1). The app drops a game
+        # document with no kickoff (toGame in firebase-init.js), so it is on
+        # nobody's sheet. Counted here it made a finished week look
+        # unfinished: no winner recorded, no perfect week ever, and the
+        # rank payouts sized for one game too many.
+        if not g.get("kickoff"):
+            print(f"  !! week {week}: game document {d.id} has no kickoff; ignored, as the app ignores it")
+            continue
+        games[d.id] = g
     finals = {gid: g for gid, g in games.items() if g.get("status") == "final"}
     print(f"  {len(finals)} of {len(games)} final")
     if not finals:
         return []
 
-    reports = []
+    reports, scored = [], []
+    del SCORE_FAILED[:]
     for pool in db.collection("pools").where("season", "==", str(season)).stream():
-        pd, pid = pool.to_dict(), pool.id
-        mode = scoring_mode(pd, week)
-
-        picks = defaultdict(dict)
-        for p in db.collection("pools").document(pid).collection("picks") \
-                   .where("wk", "==", week).stream():
-            v = p.to_dict()
-            # A pick whose gameId is not in THIS week's slate does not
-            # belong to this week, whatever its `wk` field claims. The
-            # rules now pin wk to the game's real week, but old documents
-            # written before that predate the guarantee — and one stray
-            # entry is enough to make a player's weights look invalid.
-            if v.get("gameId") not in games:
-                print(f"  !! pool {pid}: pick {p.id} claims wk{week} "
-                      f"but game {v.get('gameId')} is not in it — ignored")
-                continue
-            # A cleared pick is stored as a tombstone (winner: null)
-            # because picks can never be deleted. It is not a pick.
-            if v.get("winner") is None:
-                continue
-            picks[v["uid"]][v["gameId"]] = v
-
-        # Weight sanity check — see the note at the bottom of firestore.rules.
-        #
-        # SCOPED TO THE OFFENDER. This used to set mode = "straight" for
-        # the WHOLE POOL: one person with a duplicated rank — which the UI
-        # itself could produce, since "take the stamp back" freed a rank
-        # without saving, letting it be reused — silently erased confidence
-        # scoring for every other player that week. Everyone's carefully
-        # ranked sheet quietly became one point per correct pick, and the
-        # only trace was a line in a log nobody reads.
-        #
-        # The person who broke their own sheet is scored straight-up. Nobody
-        # else is touched.
-        # WHAT COUNTS AS BAD. Only a set that could pay MORE than an honest
-        # sheet: a repeated rank (two picks both worth the top payout), or a
-        # rank outside 1..N.
-        #
-        # It used to demand an exact 1..k run, and that was wrong in the
-        # ordinary case. Un-picking a game — tapping the selected team again
-        # — leaves the rank it held unused, so a sheet of 16 minus the game
-        # holding rank 7 is {1..6, 8..16}: a hole, not a duplicate. So is
-        # "take the stamp back". Both are one tap, both are things people do
-        # on a Sunday morning, and both quietly converted that player's
-        # entire week to straight-up scoring — every ranked point gone, no
-        # message, no mark on the sheet, and the phone still showing the
-        # confidence total right up until the standings updated.
-        #
-        # A hole can never help you: the skipped rank is points forfeited,
-        # and an unranked pick pays 1. There is nothing to defend against.
-        #
-        # NOR CAN A RANK ABOVE THE SLATE, and that check is gone with it.
-        # It fired on the most innocent scenario there is: a player ranks
-        # all 16 games, one is postponed out of the week, the week scores
-        # with 15 — and they now hold a 16 on a 15-game week through no
-        # act of their own. That cost them ~90% of the week. pay() already
-        # clamps such a rank to zero, so it costs them that pick's points;
-        # taking the whole week as well is punishing them for the schedule
-        # changing. The clamp at the other end means a negative weight
-        # cannot beat rank 1 either.
-        #
-        # What is left is the one shape that can genuinely pay more than
-        # an honest sheet: the same rank used twice.
-        flagged = []
-        if mode == "confidence":
-            for uid, ps in picks.items():
-                ws = [x.get("weight") for x in ps.values() if x.get("weight")]
-                if len(ws) != len(set(ws)):
-                    flagged.append(uid)
-            if flagged:
-                who = ", ".join(flagged)
-                print(f"  !! pool {pid}: duplicated or out-of-range ranks from "
-                      f"{who} — those players scored straight-up; everyone "
-                      f"else unaffected")
-
-        members = {m.id: m.to_dict()
-                   for m in db.collection("pools").document(pid).collection("members").stream()}
-
-        # Push tokens and alert preferences live on private/roster as
-        # {uid: {name, tz, tokens: [...], prefs: {...}}} — written by
-        # enablePush()/upsertRoster() in firebase-init.js, and read that way
-        # by worker/live.js. This script was reading members[uid]["pushToken"],
-        # a field nothing has ever written, so r["token"] was always None and
-        # notify() skipped every single player. Weekly result notifications
-        # have never gone out. A person may have a phone and a laptop, so it
-        # is a LIST.
-        roster_doc = (db.collection("pools").document(pid)
-                        .collection("private").document("roster").get().to_dict()) or {}
-
-        results = []
-        for uid, name in ((u, m.get("name", "Player")) for u, m in members.items()):
-            wpts = whits = 0
-            for gid, g in finals.items():
-                p = picks.get(uid, {}).get(gid)
-                if not p or not g.get("winner"):
-                    continue
-                if p["winner"] == g["winner"]:
-                    whits += 1
-                    # `flagged` is per-player: only someone whose own weight
-                    # set is invalid loses confidence scoring.
-                    use_conf = mode == "confidence" and uid not in flagged
-                    wpts += pay(p.get("weight"), len(games)) if use_conf else 1
-
-            # A perfect week: every game in a completed week called right.
-            perfect = (len(finals) == len(games) and whits == len(games) and len(games) > 0)
-
-            ref = db.collection("pools").document(pid).collection("standings").document(uid)
-            prev = ref.get().to_dict() or {}
-            weeks = prev.get("weeks", {})
-            weeks[str(week)] = {"pts": wpts, "hits": whits, "mode": mode,
-                                "perfect": perfect}
-            ref.set({
-                "name": name,
-                "weeks": weeks,
-                "pts": sum(w["pts"] for w in weeks.values()),
-                "hits": sum(w["hits"] for w in weeks.values()),
-                "perfectWeeks": sum(1 for w in weeks.values() if w.get("perfect")),
-                "updatedAt": datetime.now(timezone.utc),
-            }, merge=True)
-
-            entry = roster_doc.get(uid) or {}
-            results.append({"uid": uid, "name": name, "wpts": wpts, "whits": whits,
-                            "total": sum(w["pts"] for w in weeks.values()),
-                            "tokens": entry.get("tokens") or [],
-                            # tz drives quiet hours in notify(); without it
-                            # every result push landed at 1am local.
-                            "tz": entry.get("tz") or "America/New_York",
-                            "prefs": entry.get("prefs") or {}})
-
-        results.sort(key=lambda r: -r["total"])
-        results = apply_tiebreak(db, pid, week, results, finals)
-
-        # Weekly awards, once every game is final: week points, then the
-        # tiebreaker (week_places). Only a tie on both shares a place.
-        # winners/seconds are declared out here rather than inside the
-        # branch because the report carries them now: the results
-        # notification names who took the week, and it can only do that
-        # if this scope hands them over. Empty for an unfinished week,
-        # which is exactly when the notification must not claim a winner.
-        winners, seconds, best, second_pts = [], [], 0, 0
-        if len(finals) == len(games) and results:
-            best = max(r["wpts"] for r in results)
-            if best > 0:
-                ranked, place = week_places(results, season, week)
-                winners = [r for r in ranked if place[r["uid"]] == 1]
-                # Runner-up is the next PLACE down. On a tie broken by the
-                # tiebreaker that is somebody on the winner's own points.
-                nxt = next((r for r in ranked if place[r["uid"]] > 1), None)
-                second_pts = nxt["wpts"] if nxt else 0
-                seconds = ([r for r in ranked if place[r["uid"]] == place[nxt["uid"]]]
-                           if second_pts > 0 else [])
-                # (Two locals that built name lists used to sit here. The
-                # report below takes uid+name pairs directly and nothing
-                # ever read them; a dead variable next to a live one that
-                # looks just like it is how the wrong one gets used.)
-                db.collection("pools").document(pid).collection("standings") \
-                  .document("_weeks").set({str(week): {
-                      "winners": [{"uid": w["uid"], "name": w["name"]} for w in winners],
-                      "pts": best,
-                      "seconds": [{"uid": w["uid"], "name": w["name"]} for w in seconds],
-                      "secondPts": second_pts}}, merge=True)
-
-                def award(rows, key_list, key_count):
-                    """Set this week's holders, and UNSET everyone else's.
-
-                    This used only to add. `got.add(week)` with no removal
-                    made the badge lists monotonic, which broke the one
-                    promise the rest of this script keeps: that re-running
-                    a week recomputes it from scratch.
-
-                    What that looked like. ESPN posts a wrong final on
-                    Sunday night; Alice is scored the week's winner and
-                    gets a gold 1ST seal. The result is corrected and the
-                    week is re-scored; Bob is the real winner. `_weeks` is
-                    replaced and correctly names Bob — but Alice still
-                    carries weeksWon [4] and weekWins 1 forever. The
-                    Standings tab reads weekWins, so it shows two week-4
-                    winners, while the Week-by-week row underneath —
-                    recomputed from points — shows only Bob. The same
-                    screen contradicts itself and only one of the two is
-                    right. The same thing happens after any postponed
-                    game is finally played, or any scoring-mode change
-                    applied retroactively.
-
-                    Every member is visited, not just the winners,
-                    because the player who has to LOSE the badge is by
-                    definition not in `rows`."""
-                    hold = {w["uid"] for w in rows}
-                    for muid in members:
-                        ref = db.collection("pools").document(pid) \
-                                .collection("standings").document(muid)
-                        prev = ref.get().to_dict() or {}
-                        got = set(prev.get(key_list, []))
-                        if muid in hold:
-                            got.add(week)
-                        else:
-                            got.discard(week)
-                        if got == set(prev.get(key_list, [])):
-                            continue                     # nothing to write
-                        ref.set({key_list: sorted(got), key_count: len(got)}, merge=True)
-
-                award(winners, "weeksWon", "weekWins")
-                award(seconds, "weeksSecond", "weekSeconds")
-
-                print(f"  week {week}: 1st {', '.join(w['name'] for w in winners)} ({best})"
-                      + (f" | 2nd {', '.join(w['name'] for w in seconds)} ({second_pts})"
-                         if seconds else ""))
-        reports.append({"pool": pid, "name": pd.get("name", "Pool"), "season": season,
-                        "week": week, "results": results,
-                        "complete": len(finals) == len(games),
-                        "winners": [w["name"] for w in winners], "best": best,
-                        "seconds": [w["name"] for w in seconds],
-                        "secondPts": second_pts,
-                        "winnerUids": {w["uid"] for w in winners}})
-        print(f"  scored {pd.get('name')}: {len(results)} players, mode={mode}")
+        # ONE LEAGUE AT A TIME, ALL OR NOTHING (Safety, v1.57.0).
+        # Each league is scored in memory and written in one batch at the
+        # end. If anything in it throws, nothing of it is written, the
+        # failure is recorded, and the next league is scored as normal.
+        # It used to be one loop with no guard: one bad document in one
+        # league stopped scoring for every league after it.
+        pend = []
+        try:
+            rep, line = _score_pool(db, pool, season, week, games, finals, pend)
+            # ONE batch, so it lands whole or not at all. A batch takes 500
+            # writes; a league of 60 needs at most about 180. More than that
+            # is refused here rather than split, because a split batch can
+            # fail half way and leave half a league written.
+            # Read fix step 4 (v1.60.0): the season's standings as ONE
+            # document, in the same batch, so it always matches them.
+            pend.append(pending_write(db, pool.id, pend))
+            if len(pend) > 480:
+                raise RuntimeError(f"{len(pend)} writes for one league is more than one batch can hold")
+            b = db.batch()
+            for ref, data, merge in pend:
+                b.set(ref, data, merge=merge)
+            b.commit()
+            # v1.72.0 A DELETE THAT LANDED WHILE THIS LEAGUE WAS SCORED.
+            # Members were read before the batch; if someone deleted their
+            # account in between, the batch just put their name back. Read
+            # the league record again, now, and take the name off anyone it
+            # says was deleted. Every run does this, so a name never stays.
+            try:
+                gone = scrub_deleted(db, pool.id)
+            except Exception as e:      # the league IS scored; the next run sweeps again
+                gone = set()
+                print(f"  !! pool {pool.id}: could not check for deleted accounts: {type(e).__name__}: {e}")
+            # v1.78.0 A PUBLIC POOL GIVES BACK THE SEATS OF PLAYERS WHO HAVE
+            # STOPPED: no picks in three finished weeks in a row. Only once
+            # this week is over, so nobody is removed while they could still
+            # pick for Sunday or Monday.
+            if (pool.to_dict() or {}).get("public") is True and len(finals) == len(games):
+                try:
+                    idle = idle_public(db, pool.id, week)
+                    if idle:
+                        print(f"  pool {pool.id}: {len(idle)} seat(s) given back after {IDLE_WEEKS} weeks with no picks")
+                except Exception as e:      # the league IS scored; the next run tries again
+                    print(f"  !! pool {pool.id}: could not give back idle seats: {type(e).__name__}: {e}")
+            for key in ("winners", "seconds"):
+                rep[key] = ["Former player" if u in gone else n for u, n in rep.get("_" + key, [])] or rep[key]
+            for r in rep["results"]:
+                if r["uid"] in gone:
+                    r["name"], r["tokens"] = "Former player", []
+        except Exception as e:
+            name = (pool.to_dict() or {}).get("name", "Pool")
+            SCORE_FAILED.append({"pool": pool.id, "name": name, "error": f"{type(e).__name__}: {e}"[:300]})
+            print(f"::error::pool {pool.id} ({name}) could not be scored: {type(e).__name__}: {e}. "
+                  f"Nothing was written for it; every other league is scored as normal.")
+            continue
+        print(line)
+        scored.append(pool.id)
+        reports.append(rep)
+    write_health(db, season, week, scored, SCORE_FAILED)
     return reports
+
+
+# Leagues that could not be scored in the last score_pools() run.
+SCORE_FAILED = []
+
+IDLE_WEEKS = 3
+
+
+def idle_public(db, pid, week, delete_field=None, increment=None):
+    """v1.78.0 (Lee, Dec 3 2026): in a public pool, a player with no picks
+    in each of the last three finished weeks gives their seat back. The
+    same as leaving (worker/league.js leaveOne): the membership goes, the
+    league record keeps them as a former player (idle: True) so their past
+    weeks stay in Standings with the asterisk, the roster copies lose them,
+    and the index says they left. Only weeks the scorer has recorded with a
+    picked count of 0 count, so a player who joined late is never caught by
+    weeks before they were in. Returns the uids removed."""
+    dfield = delete_field if delete_field is not None else firestore.DELETE_FIELD
+    inc = increment if increment is not None else firestore.Increment
+    pref = db.collection("pools").document(pid)
+    pd = pref.get().to_dict() or {}
+    if pd.get("public") is not True or week < IDLE_WEEKS:
+        return []
+    # The first kickoff of each week, so a week that started before someone
+    # joined never counts against them (review: the scorer writes picked: 0
+    # for everyone who is a member when it runs, late joiners included).
+    starts = {}
+    sched = db.collection("seasons").document(str(pd.get("season") or "")).collection("meta").document("schedule").get().to_dict() or {}
+    for g in sched.get("games") or []:
+        try:
+            w, k = int(g.get("wk")), g.get("kickoff")
+        except (TypeError, ValueError):
+            continue
+        if k is not None and (w not in starts or k < starts[w]):
+            starts[w] = k
+    members = {m.id: (m.to_dict() or {}) for m in pref.collection("members").stream()}
+    gone = []
+    for uid in sorted(members):
+        ws = (pref.collection("standings").document(uid).get().to_dict() or {}).get("weeks") or {}
+        # The three most recent weeks on their record, never older ones: a
+        # week scored again later must not remove someone who has picked since.
+        nums = sorted(int(k) for k in ws if str(k).isdigit())
+        last = max([week] + nums)
+        keys = [str(w) for w in range(last - IDLE_WEEKS + 1, last + 1)]
+        joined = members[uid].get("joinedAt")
+        if joined is not None and any(starts.get(int(k)) is not None and starts[int(k)] < joined for k in keys):
+            continue
+        if all(isinstance(ws.get(k), dict) and ws[k].get("picked") == 0 for k in keys):
+            gone.append(uid)
+    if not gone:
+        return []
+    at = datetime.now(timezone.utc)
+    roster_ref = pref.collection("snapshots").document("roster")
+    priv_ref = pref.collection("private").document("roster")
+    roster, priv = roster_ref.get().to_dict(), priv_ref.get().to_dict() or {}
+    patch = {"former": {u: {"name": str(members[u].get("name") or "")[:40], "at": at, "del": False, "idle": True} for u in gone}}
+    joins = pd.get("joins")
+    if isinstance(joins, list) and any(isinstance(j, dict) and j.get("uid") in gone for j in joins):
+        patch["joins"] = [j for j in joins if not (isinstance(j, dict) and j.get("uid") in gone)]
+    b = db.batch()
+    b.set(pref, patch, merge=True)
+    for u in gone:
+        b.delete(pref.collection("members").document(u))
+        b.set(db.collection("plays").document(u).collection("leagues").document(pid),
+              {"season": str(pd.get("season") or ""), "at": at, "left": True, "gone": False, "public": True, "idle": True})
+    drop = [u for u in gone if u in priv]
+    if drop:
+        b.set(priv_ref, {u: dfield for u in drop}, merge=True)
+    if isinstance(roster, dict):
+        mem = roster.get("members") or {}
+        inr = [u for u in gone if u in mem]
+        if inr:
+            # An increment, not a number read earlier: a join landing in
+            # between (the desk adds 1 the same way) is never lost.
+            b.set(roster_ref, {"members": {u: dfield for u in inr}, "count": inc(-len(inr))}, merge=True)
+    b.commit()
+    return gone
+
+
+def write_health(db, season, week, scored, failed):
+    """ops/health_{season}: for EACH week, when it was last scored, how many
+    leagues were scored and which failed. Per week, so scoring next week
+    cannot hide a league that failed this week, and a re-run of an old week
+    cannot make a newer week look scored. Read by the owner's stale-score
+    check. Kept OUT of seasons/, which every player can read: it names
+    leagues. Never allowed to fail the run."""
+    try:
+        db.collection("ops").document(f"health_{season}").set({"weeks": {str(week): {
+            "at": datetime.now(timezone.utc), "scored": len(scored),
+            "failed": [dict(f) for f in failed]}}}, merge=True)
+    except Exception as e:
+        print(f"  !! could not write the health record: {e}")
+
+
+def _score_pool(db, pool, season, week, games, finals, pend):
+    """One league's week, read and worked out in memory. Every write goes
+    into `pend` as (ref, data, merge), for score_pools to commit at once.
+    Returns (report, the line to print once it is written)."""
+    pd, pid = pool.to_dict(), pool.id
+    mode = scoring_mode(pd, week)
+
+    picks = defaultdict(dict)
+    for p in db.collection("pools").document(pid).collection("picks") \
+               .where("wk", "==", week).stream():
+        v = p.to_dict()
+        # A pick whose gameId is not in THIS week's slate does not
+        # belong to this week, whatever its `wk` field claims. The
+        # rules now pin wk to the game's real week, but old documents
+        # written before that predate the guarantee — and one stray
+        # entry is enough to make a player's weights look invalid.
+        if v.get("gameId") not in games:
+            print(f"  !! pool {pid}: pick {p.id} claims wk{week} "
+                  f"but game {v.get('gameId')} is not in it — ignored")
+            continue
+        # A cleared pick is stored as a tombstone (winner: null)
+        # because picks can never be deleted. It is not a pick.
+        if v.get("winner") is None:
+            continue
+        picks[v["uid"]][v["gameId"]] = v
+
+    # Weight sanity check — see the note at the bottom of firestore.rules.
+    #
+    # SCOPED TO THE OFFENDER. This used to set mode = "straight" for
+    # the WHOLE POOL: one person with a duplicated rank — which the UI
+    # itself could produce, since "take the stamp back" freed a rank
+    # without saving, letting it be reused — silently erased confidence
+    # scoring for every other player that week. Everyone's carefully
+    # ranked sheet quietly became one point per correct pick, and the
+    # only trace was a line in a log nobody reads.
+    #
+    # The person who broke their own sheet is scored straight-up. Nobody
+    # else is touched.
+    # WHAT COUNTS AS BAD. Only a set that could pay MORE than an honest
+    # sheet: a repeated rank (two picks both worth the top payout), or a
+    # rank outside 1..N.
+    #
+    # It used to demand an exact 1..k run, and that was wrong in the
+    # ordinary case. Un-picking a game — tapping the selected team again
+    # — leaves the rank it held unused, so a sheet of 16 minus the game
+    # holding rank 7 is {1..6, 8..16}: a hole, not a duplicate. So is
+    # "take the stamp back". Both are one tap, both are things people do
+    # on a Sunday morning, and both quietly converted that player's
+    # entire week to straight-up scoring — every ranked point gone, no
+    # message, no mark on the sheet, and the phone still showing the
+    # confidence total right up until the standings updated.
+    #
+    # A hole can never help you: the skipped rank is points forfeited,
+    # and an unranked pick pays 1. There is nothing to defend against.
+    #
+    # NOR CAN A RANK ABOVE THE SLATE, and that check is gone with it.
+    # It fired on the most innocent scenario there is: a player ranks
+    # all 16 games, one is postponed out of the week, the week scores
+    # with 15 — and they now hold a 16 on a 15-game week through no
+    # act of their own. That cost them ~90% of the week. pay() already
+    # clamps such a rank to zero, so it costs them that pick's points;
+    # taking the whole week as well is punishing them for the schedule
+    # changing. The clamp at the other end means a negative weight
+    # cannot beat rank 1 either.
+    #
+    # What is left is the one shape that can genuinely pay more than
+    # an honest sheet: the same rank used twice.
+    flagged = []
+    if mode == "confidence":
+        for uid, ps in picks.items():
+            ws = [x.get("weight") for x in ps.values() if x.get("weight")]
+            if len(ws) != len(set(ws)):
+                flagged.append(uid)
+        if flagged:
+            who = ", ".join(flagged)
+            print(f"  !! pool {pid}: duplicated or out-of-range ranks from "
+                  f"{who} — those players scored straight-up; everyone "
+                  f"else unaffected")
+
+    members = {m.id: m.to_dict()
+               for m in db.collection("pools").document(pid).collection("members").stream()}
+
+    # v1.72.0 PLAYERS WHO LEFT are still scored. Their picks stay so
+    # nobody else's place changes, and the phone counts them, so the
+    # scorer must too or a re-scored week would name a different winner
+    # than the app shows. The league record's former map names them; a
+    # deleted account is "Former player". They get no result push.
+    for fu, f in (pd.get("former") or {}).items():
+        if fu in members or not isinstance(f, dict):
+            continue
+        nm = "Former player" if f.get("del") else (str(f.get("name") or "").strip()[:40] or "Former player")
+        members[fu] = {"name": nm, "former": True}
+
+    # Push tokens and alert preferences live on private/roster as
+    # {uid: {name, tz, tokens: [...], prefs: {...}}} — written by
+    # enablePush()/upsertRoster() in firebase-init.js, and read that way
+    # by worker/live.js. This script was reading members[uid]["pushToken"],
+    # a field nothing has ever written, so r["token"] was always None and
+    # notify() skipped every single player. Weekly result notifications
+    # have never gone out. A person may have a phone and a laptop, so it
+    # is a LIST.
+    roster_doc = (db.collection("pools").document(pid)
+                    .collection("private").document("roster").get().to_dict()) or {}
+
+    results = []
+    for uid, name in ((u, m.get("name", "Player")) for u, m in members.items()):
+        wpts = whits = 0
+        for gid, g in finals.items():
+            p = picks.get(uid, {}).get(gid)
+            if not p or not g.get("winner"):
+                continue
+            if p["winner"] == g["winner"]:
+                whits += 1
+                # `flagged` is per-player: only someone whose own weight
+                # set is invalid loses confidence scoring.
+                use_conf = mode == "confidence" and uid not in flagged
+                wpts += pay(p.get("weight"), len(games)) if use_conf else 1
+
+        # A perfect week: every game in a completed week called right.
+        perfect = (len(finals) == len(games) and whits == len(games) and len(games) > 0)
+
+        ref = db.collection("pools").document(pid).collection("standings").document(uid)
+        prev = ref.get().to_dict() or {}
+        weeks = prev.get("weeks", {})
+        # v1.77.0 how many games this player picked at all this week, so
+        # the app can fold away players who have stopped playing (Lee, Dec 3
+        # 2026: "Sitting out", two finished weeks in a row with no picks).
+        # Display only: it changes no points and no place.
+        wpicked = sum(1 for gid in games if (picks.get(uid, {}).get(gid) or {}).get("winner"))
+        weeks[str(week)] = {"pts": wpts, "hits": whits, "mode": mode,
+                            "perfect": perfect, "picked": wpicked}
+        pend.append((ref, {
+            "name": name,
+            "weeks": weeks,
+            "pts": sum(w["pts"] for w in weeks.values()),
+            "hits": sum(w["hits"] for w in weeks.values()),
+            "perfectWeeks": sum(1 for w in weeks.values() if w.get("perfect")),
+            "updatedAt": datetime.now(timezone.utc),
+        }, True))
+
+        # v1.72.0 never a push to someone who left, even from a stale roster entry
+        entry = {} if members[uid].get("former") else (roster_doc.get(uid) or {})
+        results.append({"uid": uid, "name": name, "wpts": wpts, "whits": whits,
+                        "total": sum(w["pts"] for w in weeks.values()),
+                        "tokens": entry.get("tokens") or [],
+                        # tz drives quiet hours in notify(); without it
+                        # every result push landed at 1am local.
+                        "tz": entry.get("tz") or "America/New_York",
+                        "prefs": entry.get("prefs") or {}})
+
+    results.sort(key=lambda r: -r["total"])
+    results = apply_tiebreak(db, pid, week, results, finals)
+
+    # Weekly awards, once every game is final: week points, then the
+    # tiebreaker (week_places). Only a tie on both shares a place.
+    # winners/seconds are declared out here rather than inside the
+    # branch because the report carries them now: the results
+    # notification names who took the week, and it can only do that
+    # if this scope hands them over. Empty for an unfinished week,
+    # which is exactly when the notification must not claim a winner.
+    winners, seconds, best, second_pts = [], [], 0, 0
+    if len(finals) == len(games) and results:
+        best = max(r["wpts"] for r in results)
+        if best > 0:
+            ranked, place = week_places(results, season, week)
+            winners = [r for r in ranked if place[r["uid"]] == 1]
+            # Runner-up is the next PLACE down. On a tie broken by the
+            # tiebreaker that is somebody on the winner's own points.
+            nxt = next((r for r in ranked if place[r["uid"]] > 1), None)
+            second_pts = nxt["wpts"] if nxt else 0
+            seconds = ([r for r in ranked if place[r["uid"]] == place[nxt["uid"]]]
+                       if second_pts > 0 else [])
+            # (Two locals that built name lists used to sit here. The
+            # report below takes uid+name pairs directly and nothing
+            # ever read them; a dead variable next to a live one that
+            # looks just like it is how the wrong one gets used.)
+            pend.append((db.collection("pools").document(pid).collection("standings")
+              .document("_weeks"), {str(week): {
+                  "winners": [{"uid": w["uid"], "name": w["name"]} for w in winners],
+                  "pts": best,
+                  "seconds": [{"uid": w["uid"], "name": w["name"]} for w in seconds],
+                  "secondPts": second_pts}}, True))
+
+            def award(rows, key_list, key_count):
+                """Set this week's holders, and UNSET everyone else's.
+
+                This used only to add. `got.add(week)` with no removal
+                made the badge lists monotonic, which broke the one
+                promise the rest of this script keeps: that re-running
+                a week recomputes it from scratch.
+
+                What that looked like. ESPN posts a wrong final on
+                Sunday night; Alice is scored the week's winner and
+                gets a gold 1ST seal. The result is corrected and the
+                week is re-scored; Bob is the real winner. `_weeks` is
+                replaced and correctly names Bob — but Alice still
+                carries weeksWon [4] and weekWins 1 forever. The
+                Standings tab reads weekWins, so it shows two week-4
+                winners, while the Week-by-week row underneath —
+                recomputed from points — shows only Bob. The same
+                screen contradicts itself and only one of the two is
+                right. The same thing happens after any postponed
+                game is finally played, or any scoring-mode change
+                applied retroactively.
+
+                Every member is visited, not just the winners,
+                because the player who has to LOSE the badge is by
+                definition not in `rows`."""
+                hold = {w["uid"] for w in rows}
+                for muid in members:
+                    ref = db.collection("pools").document(pid) \
+                            .collection("standings").document(muid)
+                    prev = ref.get().to_dict() or {}
+                    got = set(prev.get(key_list, []))
+                    if muid in hold:
+                        got.add(week)
+                    else:
+                        got.discard(week)
+                    if got == set(prev.get(key_list, [])):
+                        continue                     # nothing to write
+                    pend.append((ref, {key_list: sorted(got), key_count: len(got)}, True))
+
+            award(winners, "weeksWon", "weekWins")
+            award(seconds, "weeksSecond", "weekSeconds")
+
+            print(f"  week {week}: 1st {', '.join(w['name'] for w in winners)} ({best})"
+                  + (f" | 2nd {', '.join(w['name'] for w in seconds)} ({second_pts})"
+                     if seconds else ""))
+    return ({"pool": pid, "name": pd.get("name", "Pool"), "season": season,
+                    "week": week, "results": results,
+                    "complete": len(finals) == len(games),
+                    "winners": [w["name"] for w in winners], "best": best,
+                    "seconds": [w["name"] for w in seconds],
+                    "_winners": [(w["uid"], w["name"]) for w in winners],
+                    "_seconds": [(w["uid"], w["name"]) for w in seconds],
+                    "secondPts": second_pts,
+                    "winnerUids": {w["uid"] for w in winners}},
+            f"  scored {pd.get('name')}: {len(results)} players, mode={mode}")
+
+
+def scrub_deleted(db, pid):
+    """v1.72.0 Deleted accounts in this league read "Former player" on every
+    scored record: their standings document, the weekly winners/seconds,
+    and the season standings copy. Returns their uids. Writes only what
+    still carries a name."""
+    import standings_doc
+    FP = "Former player"
+    pool = db.collection("pools").document(pid).get().to_dict() or {}
+    gone = {u for u, f in (pool.get("former") or {}).items()
+            if isinstance(f, dict) and f.get("del")}
+    if not gone:
+        return gone
+    st = db.collection("pools").document(pid).collection("standings")
+    changed = False
+    for u in gone:
+        snap = st.document(u).get()
+        if snap.exists and (snap.to_dict() or {}).get("name") != FP:
+            st.document(u).set({"name": FP}, merge=True)
+            changed = True
+    wk = st.document("_weeks").get().to_dict() or {}
+    fix = {}
+    for k, v in wk.items():
+        if not isinstance(v, dict):
+            continue
+        new, hit = dict(v), False
+        for key in ("winners", "seconds"):
+            lst = v.get(key)
+            if isinstance(lst, list):
+                out = []
+                for x in lst:
+                    if isinstance(x, dict) and x.get("uid") in gone and x.get("name") != FP:
+                        x, hit = {**x, "name": FP}, True
+                    out.append(x)
+                new[key] = out
+        if hit:
+            fix[k] = new
+    if fix:
+        st.document("_weeks").set(fix, merge=True)
+        changed = True
+    # The season copy holds the same names: rebuilt whole from the
+    # standings documents, now that they are clean.
+    snap_ref = standings_doc._ref(db, pid)
+    if changed or _copy_names_deleted(snap_ref.get().to_dict() or {}, gone):
+        snap_ref.set(standings_doc.document(standings_doc.current_rows(db, pid)))
+    return gone
+
+
+def _copy_names_deleted(doc, gone):
+    """True when the season copy still names a deleted account."""
+    rows = doc.get("rows") or {}
+    for u in gone:
+        if isinstance(rows.get(u), dict) and rows[u].get("name") not in (None, "Former player"):
+            return True
+    w = rows.get("_weeks") or {}
+    for v in w.values() if isinstance(w, dict) else []:
+        if isinstance(v, dict):
+            for x in (v.get("winners") or []) + (v.get("seconds") or []):
+                if isinstance(x, dict) and x.get("uid") in gone and x.get("name") != "Former player":
+                    return True
+    return False
 
 
 def names_phrase(names, cap=2):
@@ -793,7 +1160,7 @@ def notify(reports):
                             fcm_options=messaging.WebpushFCMOptions(
                                 link=f"{APP_ORIGIN}/index.html"),   # MUST be absolute
                             # A WebpushNotification, NOT a plain dict
-                            # (Nov 2026): current firebase-admin refuses a
+                            # (v1.46.1): current firebase-admin refuses a
                             # dict on every send, and every weekly result
                             # notification was failing with "must be an
                             # instance of WebpushNotification class".
@@ -938,7 +1305,10 @@ def week_status(db, season, week):
     """
     sid, _year, _stype = season_parts(season)
     col = db.collection("seasons").document(sid).collection("games")
-    games = [d.to_dict() for d in col.where("wk", "==", week).stream()]
+    # Same games as score_pools counts (v1.46.1): a document with no
+    # kickoff is on nobody's sheet and must not hold the week open.
+    games = [g for g in (d.to_dict() for d in col.where("wk", "==", week).stream())
+             if g and g.get("kickoff")]
     now = datetime.now(timezone.utc)
 
     def kick_ms(g):
@@ -985,6 +1355,11 @@ def main():
                     help="Refresh betting lines only, for the week of the next "
                          "game still to kick off and the week after. No scores, "
                          "no scoring, no notifications. What lines.yml runs daily.")
+    ap.add_argument("--before-kickoff", action="store_true",
+                    help="Refresh betting lines only if a game kicks off within "
+                         "the next two hours and this slate has not been "
+                         "refreshed yet. No scores, no scoring, no notifications. "
+                         "What lines-prekick.yml runs every 30 minutes.")
     ap.add_argument("--status-file",
                     help="Also write this week's state as JSON to PATH: games, "
                          "final, live, complete and the season's next kickoff. "
@@ -994,11 +1369,6 @@ def main():
                          "to close a finished week straight away instead of "
                          "waiting for the Tuesday cron, and to stop a window "
                          "that has nothing left to watch.")
-    ap.add_argument("--before-kickoff", action="store_true",
-                    help="Refresh betting lines only if a game kicks off within "
-                         "the next two hours and this slate has not been "
-                         "refreshed yet. No scores, no scoring, no notifications. "
-                         "What lines-prekick.yml runs every hour.")
     args = ap.parse_args()
 
     key = os.environ.get("FIREBASE_SERVICE_ACCOUNT_FILE", "serviceAccount.json")
@@ -1008,6 +1378,8 @@ def main():
     if args.before_kickoff:
         print(f"Before kickoff, season {args.season}")
         pre_kickoff_lines(db, args.season)
+        flush_schedule(db, args.season)
+        flush_moved(db, args.season)
         print("Done.")
         return
 
@@ -1027,6 +1399,8 @@ def main():
             return
         print(f"Lines only, season {args.season}, weeks {wk} and {wk + 1}")
         pull_lines(db, args.season, wk)
+        flush_schedule(db, args.season)
+        flush_moved(db, args.season)
         print("Done.")
         return
 
@@ -1035,6 +1409,9 @@ def main():
 
     pull_scores(db, args.season, week)
     pull_lines(db, args.season, week)
+    flush_schedule(db, args.season)
+    flush_reveals(db, args.season, week)
+    flush_moved(db, args.season, done=(week,))
 
     def write_status():
         """WRITTEN LAST, AND NEVER ALLOWED TO FAIL THE RUN.
@@ -1072,6 +1449,11 @@ def main():
     if reports and not args.no_push:
         notify(reports)
     write_status()
+    if SCORE_FAILED:
+        # Red in GitHub, so it is seen. The other leagues are already done.
+        print(f"::error::{len(SCORE_FAILED)} league(s) could not be scored: "
+              + ", ".join(f"{f['name']} ({f['pool']})" for f in SCORE_FAILED))
+        return 1
     print("Done.")
 
 

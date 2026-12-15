@@ -21,12 +21,18 @@ const rec = (n, a) => { log.push({ fn: n, args: a });
 window.PS = {
   SEASON: '2026', user: null, poolId: null,
   async signInWithToken(t){ rec('signInWithToken',[t]); this.user={uid:'u_test'}; return this.user; },
-  async joinPool(c){ rec('joinPool',[c]); this.poolId='p_test'; return {id:'p_test',name:'Test'}; },
+  joinWasNew: null,
+  async joinPool(c, nm){ rec('joinPool', nm === undefined ? [c] : [c, nm]); const ms=(window.__ps.slow||{}).joinPool; if(ms) await new Promise(r=>setTimeout(r,ms));
+    /* v1.79.0 __ps.taken {name, league}: that league already has this name. */
+    const T=window.__ps.taken, K=n=>String(n==null?'':n).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+    const RF=window.__ps.joinRefuse; if(RF)throw Object.assign(new Error(RF.message||RF.code),{code:RF.code,data:{error:RF.code}});
+    if(T&&K(nm)===K(T.name))throw Object.assign(new Error('taken'),{code:'player_name_taken',data:{error:'player_name_taken',league:T.league,taken:T.name}}); this.poolId='p_test'; this.joinWasNew=!window.__ps.already; return {id:'p_test',name:'Test'}; },  /* __ps.already: the account was in the league before this sign-in */  /* like the real one, poolId lands only when the join is done */
   async upsertRoster(x){ rec('upsertRoster',[x]); },
-  async ensureCurrentPool(){ rec('ensureCurrentPool',[]); return null; },
-  async getPool(){ return null; },
-  async getAllWeeks(){ return []; },
-  async getMembers(){ return []; },
+  /* __ps.havePool: once joined, the pool exists (lets a test reach the app) */
+  async ensureCurrentPool(){ rec('ensureCurrentPool',[]); const ms=(window.__ps.slow||{}).ensureCurrentPool; if(ms) await new Promise(r=>setTimeout(r,ms)); return (window.__ps.havePool&&this.poolId)?{id:this.poolId,name:'Test',ownerUid:'u_owner',joinCode:'TEST23'}:null; },
+  async getPool(){ return (window.__ps.havePool&&this.poolId)?{id:this.poolId,name:'Test',ownerUid:'u_owner',joinCode:'TEST23'}:null; },
+  async getAllWeeks(){ const ms=(window.__ps.slow||{}).getAllWeeks; if(ms) await new Promise(r=>setTimeout(r,ms)); return []; },
+  async getMembers(){ return (this.poolId&&this.user)?[{uid:this.user.uid,name:'Test'}]:[]; },   /* v1.78.0 joined means a member, as in the real roster */
   async getWeek(){ return []; },
   async getRevealed(){ return []; },
   async getTiebreaks(){ return {}; },
@@ -35,7 +41,7 @@ window.PS = {
   async getArchive(){ return []; },
   async myPicks(){ return {}; },
   async savePicks(){}, async saveTiebreak(){},
-  watchWeek(){}, watchRevealed(){}, watchAuth(cb){ cb(null); },
+  watchWeek(){}, watchRevealed(wk, cb){ setTimeout(() => cb && cb([], wk), 0); },   /* a real listener always answers once */ watchAuth(cb){ cb(null); },
   async signOut(){}, async enablePush(){}, async refreshPushToken(){},
   async alertsHealthy(){ return true; },
 };

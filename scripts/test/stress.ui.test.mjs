@@ -101,14 +101,17 @@ const TABS = [
   ['picks', '#slate .card'],
   ['grid', '#gridBody tbody tr'],
   ['standings', '#board .row'],
-  ['help', '#v-help'],
+  /* v1.45.0 Help is How to play inside Settings: open it and require the
+     rules to be there, rather than visiting a tab that no longer exists. */
   ['settings', '#v-settings .opt'],
+  ['howto', '#psAnsB .faq-a .ans-box, #psAnsB .faq-a .ibox'],   // v1.74.0 the answers are the guide now
 ];
 async function walkTabs(page, label) {
   const out = [];
   for (const [tab, sel] of TABS) {
     const t0 = Date.now();
-    await page.click(`[data-tab="${tab}"]`).catch(() => {});
+    if (tab === 'howto') { /* static markup: nothing to open */ }
+    else await page.click(`.tab[data-tab="${tab}"]`).catch(() => {});
     await page.waitForTimeout(260);
     const n = await page.locator(sel).count();
     out.push({ tab, n, t: Date.now() - t0 });
@@ -131,7 +134,7 @@ console.log('\n1. A full pool on a full slate — 50 players, 16 games');
      by 16 game columns plus the tiebreaker and the total. It is also
      where the three-row collapse lived, so the row count is asserted
      rather than the absence of an error. */
-  await page.click('[data-tab="grid"]');
+  await page.click('.tab[data-tab="grid"]');
   await page.waitForTimeout(500);
   const grid = await page.evaluate(() => {
     const rows = [...document.querySelectorAll('#gridBody tbody tr')]
@@ -188,10 +191,11 @@ console.log('\n1. A full pool on a full slate — 50 players, 16 games');
     await page.waitForTimeout(400);
     const o = await page.evaluate(() => ({
       over: document.documentElement.scrollWidth - window.innerWidth,
-      tabs: document.querySelectorAll('.tabs .tab').length,
+      // v1.75.0 the tabs live in the glass bar, and must all fit inside the screen
+      tabs: [...document.querySelectorAll('#grow .tab')].filter(t => { const r = t.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= window.innerWidth; }).length,
     }));
     ok(`${view.width}px: no horizontal page overflow`, o.over <= 1, `${o.over}px`);
-    ok(`${view.width}px: all five tabs present`, o.tabs === 5, String(o.tabs));
+    ok(`${view.width}px: all four tabs present`, o.tabs === 4, String(o.tabs));
   }
   await page.setViewportSize({ width: 390, height: 844 });
   ok('no page errors across the whole pass', errors.length === 0, errors[0]);
@@ -235,7 +239,7 @@ console.log('\n2. Rapid week switching — the thing people do while waiting');
   /* NO INVENTED MOVEMENT. Nobody's points changed while the week
      buttons were being mashed, so no arrow may be on screen. This is the
      bug that hopping between weeks used to draw. */
-  await page.click('[data-tab="standings"]');
+  await page.click('.tab[data-tab="standings"]');
   await page.waitForTimeout(500);
   for (let w = 1; w <= Math.min(weeks, 6); w++) {
     await page.click(`.wk[data-wk="${w}"]`).catch(() => {});
@@ -326,7 +330,7 @@ console.log('\n4. A score storm — results landing while the screens are open')
   const { ctx, page, errors } = await open(
     { playerCount: 30, weeks: 2, gamesPerWeek: 16, startISO: MNF(),
       espnDetail: '4th 2:11' });
-  await page.click('[data-tab="grid"]');
+  await page.click('.tab[data-tab="grid"]');
   await page.waitForTimeout(600);
 
   const t0 = Date.now();
@@ -383,7 +387,7 @@ console.log('\n4. A score storm — results landing while the screens are open')
     }
     return m;
   });
-  await page.click('[data-tab="standings"]');
+  await page.click('.tab[data-tab="standings"]');
   await page.waitForTimeout(400);
   await page.click('[data-stand="week"]').catch(() => {});
   await page.waitForTimeout(600);
@@ -433,10 +437,10 @@ console.log('\n5. A long session — opened at noon, still open at midnight');
   // switch standings views, force the poll. Repeatedly.
   for (let round = 0; round < 12; round++) {
     for (const [tab] of TABS) {
-      await page.click(`[data-tab="${tab}"]`).catch(() => {});
+      await page.click(`.tab[data-tab="${tab}"]`).catch(() => {});
       await page.waitForTimeout(30);
     }
-    await page.click('[data-tab="standings"]').catch(() => {});
+    await page.click('.tab[data-tab="standings"]').catch(() => {});
     await page.click('[data-stand="week"]').catch(() => {});
     await page.click('[data-stand="season"]').catch(() => {});
     for (let w = 1; w <= 4; w++) {
@@ -466,7 +470,7 @@ console.log('\n5. A long session — opened at noon, still open at midnight');
 
   /* STILL RESPONSIVE. A count that looks fine on a frozen page proves
      nothing, so finish by using the app. */
-  await page.click('[data-tab="picks"]').catch(() => {});
+  await page.click('.tab[data-tab="picks"]').catch(() => {});
   await page.waitForTimeout(400);
   const alive = await page.locator('#slate .card').count();
   ok('and it still responds to a tap after all of that', alive > 0, String(alive));

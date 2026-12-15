@@ -16,6 +16,7 @@ for a in ("credentials", "firestore", "messaging"):
     setattr(sys.modules["firebase_admin"], a, sys.modules["firebase_admin." + a])
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))   # score_week imports its sibling scripts (standings_doc)
 spec = importlib.util.spec_from_file_location("sw", os.path.join(HERE, "..", "score_week.py"))
 sw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sw)

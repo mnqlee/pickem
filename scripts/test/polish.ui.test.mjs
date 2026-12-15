@@ -23,7 +23,9 @@ async function open(plan = MID, vp = { width: 390, height: 844 }) {
   return { ctx, page, errs };
 }
 const TABS = ['picks','grid','standings','help','settings'];
-const go = async (page,t) => { await page.click(`.tab[data-tab="${t}"]`); await page.waitForTimeout(300); };
+/* 'help' is no longer a tab: it is How to play, opened, inside Settings. */
+const go = async (page,t) => { await page.click(`.tab[data-tab="${t === 'help' ? 'settings' : t}"]`);
+  await page.evaluate(h => { const d = document.querySelector('#howTo'); if (d) d.open = h; }, t === 'help'); await page.waitForTimeout(300); };
 
 console.log('\n1. Nothing leaks placeholder junk into the UI');
 {

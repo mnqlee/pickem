@@ -449,8 +449,10 @@ def main():
 
     # A player who never picked still gets a row, at zero.
     r4 = db.read("pools/%s/standings/%s" % (POOL, uid(4)))["weeks"]["9"]
+    # v1.77.0 added "picked" (games picked that week, for the Sitting out
+    # fold); a player who never picked has picked 0. This check predated it.
     ok("a player who never picked scores zero, not nothing", r4 == {
-        "pts": 0, "hits": 0, "mode": "confidence", "perfect": False}, r4)
+        "pts": 0, "hits": 0, "mode": "confidence", "perfect": False, "picked": 0}, r4)
 
     # The tombstone is not a pick.
     tomb_gid = truth["games"][10][0]

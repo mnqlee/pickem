@@ -130,6 +130,14 @@ async function readBar(page) {
 }
 
 /* ================================================================ 1-4 */
+/* v1.75.0 SECTIONS 1 AND 2 ARE RETIRED. The three week-so-far boxes, the red
+   Picks box and the two sheets they opened were removed with the glass tab
+   bar (Lee, Dec 2026: players said they did not use them). The checks are
+   kept below, switched off, so they can come back with the boxes. The
+   points and places they graded are still graded by sections 3, 4 and 10. */
+const C3_RETIRED = true;
+if (C3_RETIRED) console.log('\n1-2. Week-so-far boxes: retired in v1.75.0 (removed from the app)');
+if (!C3_RETIRED) {
 console.log('\n1. The week-so-far bar agrees with the rules, through a whole week');
 const seen = { up: 0, down: 0, still: 0, tie: 0, loss: 0, win: 0, unstaked: 0, asks: 0, up1: 0, dn1: 0, holds: 0 };
 const SCEN = [
@@ -423,6 +431,58 @@ console.log('\n2. From the first final: the red Picks box, the jump, the sheet a
   await ctx.close();
 }
 
+}  // end of the retired sections 1-2
+
+/* v1.75.0 THE STANDINGS HALF OF SECTION 1, KEPT. It used to be reached by
+   tapping the place box; the box is gone, so it opens Standings from the
+   tab bar on This week and grades the same things against the oracle. */
+console.log('\n1. Standings on This week agree with the rules, through a whole week');
+{
+  const SCEN1 = [
+    { k: 'Thursday night final', off: OFF.thu + 4 * H },
+    { k: 'Sunday, early games final, late games live', off: OFF.sun1 + 200 * MIN + 30 * MIN },
+    { k: 'Monday morning, only Monday night left', off: OFF.sunLate + 230 * MIN },
+  ];
+  const seen1 = { tie: 0, graded: 0 };
+  for (const plan of [{ promo: true, playerCount: 12, W: 6 }, { playerCount: 9, W: 6 },
+                      { promo: true, playerCount: 31, unstaked: 2, W: 6 },
+                      { promo: true, playerCount: 20, W: 8 }, { promo: true, playerCount: 15, W: 3 }]) {
+    for (const sc of SCEN1) {
+      const W = plan.W;
+      const { ctx, page, errs } = await open({ ...plan, startISO: at(W, sc.off) });
+      const tag = `[w${W} ${plan.playerCount}p${plan.promo ? ' promo' : ''}${plan.unstaked ? ' unstaked' : ''}, ${sc.k}]`;
+      const wkOn = await page.evaluate(() => +document.querySelector('.wk.on').dataset.wk);
+      const R = await raw(page, wkOn);
+      const O = oracle(R, wkOn);
+      await page.click('#grow .tab[data-tab="standings"]'); await page.waitForTimeout(600);
+      await page.click('#standTabs [data-stand="week"]'); await page.waitForTimeout(500);
+      const st = await page.evaluate(() => ({
+        tab: document.querySelector('#grow .tab.on').dataset.tab,
+        view: (document.querySelector('#standTabs .subtab.on') || {}).dataset?.stand,
+        meRank: (document.querySelector('#meBar .rank') || {}).textContent,
+        meSub: (document.querySelector('#meBar .who span') || {}).textContent,
+        rows: [...document.querySelectorAll('#board .row')].map(r => ({
+          name: r.querySelector('.who b').textContent.trim(), pts: +r.querySelector('.pts b').textContent })) }));
+      ok(`${tag} Standings opens from the tab bar`, st.tab === 'standings', st.tab);
+      ok(`${tag} on the This week table`, st.view === 'week', String(st.view));
+      ok(`${tag} your pinned place is the rules' place`, st.meRank && parseInt(st.meRank, 10) === O.place, `${st.meRank} vs ${O.place}`);
+      ok(`${tag} written "${ord(O.place)} of ${O.players}"`, (st.meSub || '').includes(`${ord(O.place)} of ${O.players}`), st.meSub);
+      ok(`${tag} and every row's points are the rules' points`,
+         st.rows.length === O.players && st.rows.every((r, i) => r.pts === O.now[i].pts && r.name === O.now[i].name),
+         JSON.stringify(st.rows.map((r, i) => [r.name, r.pts, O.now[i].name, O.now[i].pts]).filter(x => x[1] !== x[3] || x[0] !== x[2]).slice(0, 3)));
+      seen1.graded++;
+      const mi = O.now.findIndex(r => r.uid === O.me);
+      if (mi > 0 && O.now[mi - 1].pts === O.now[mi].pts) {
+        seen1.tie++;
+        ok(`${tag} a level score reads "tied with"`, /tied with/.test(st.meSub) && !/level with/.test(st.meSub), st.meSub);
+      }
+      ok(`${tag} no page errors`, errs.length === 0, errs[0]);
+      await ctx.close();
+    }
+  }
+  ok('the fixtures produced a tie to grade at least once', seen1.tie > 0, JSON.stringify(seen1));
+}
+
 /* ================================================================ 6 */
 console.log('\n3. Finished weeks in the strip show your points, from the same source as Standings');
 {
@@ -647,8 +707,9 @@ console.log('\n8. No slashed zeros, a solid header, and the copy');
   ok('every mono stack starts with it', /^"?Roboto"?,\s*"?Roboto Mono"?/.test(f.mono) && !f.anyBareMono, f.mono);
   ok('the header is solid, not a see-through gradient', f.top === 'none' && f.topBg === 'rgb(20, 20, 18)', f.top + ' ' + f.topBg);
   ok('and so is the bottom bar', f.bar === 'rgb(26, 25, 23)', f.bar);
-  const help = await page.evaluate(() => document.querySelector('#v-help .hp-steps').textContent);
-  ok('Help says what the coloured box means', /coloured box beside a team is your pick/i.test(help));
+  /* v1.74.0 the old full guide is gone; How to play's first step says how a pick is made */
+  const help = await page.evaluate(async () => (await fetch('/')).text());
+  ok('Help says how a pick is made', /\['Pick a winner','Tap a team\. Tap again to change\.'\]/.test(help));
   ok('no page errors', errs.length === 0, errs[0]);
   await ctx.close();
 }

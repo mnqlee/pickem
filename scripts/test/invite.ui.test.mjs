@@ -1,5 +1,9 @@
 import { chromium } from 'playwright';
+import fs from 'node:fs';
 const BASE='http://127.0.0.1:8099';
+/* The pool the bare domain joins, read from the page itself, so this suite
+   passes on the live app and on the test copy, which has its own code. */
+const DEF=(/const DEFAULT_JOIN='([A-Z0-9]+)'/.exec(fs.readFileSync(new URL('../../index.html', import.meta.url),'utf8'))||[])[1];
 let pass=0,fail=0;
 const ok=(n,c,x='')=>{ if(c){pass++;console.log('  ok   '+n);} else {fail++;console.log('  FAIL '+n+(x?'  -> '+x:''));} };
 const browser=await chromium.launch();
@@ -27,12 +31,12 @@ console.log('\nInvite links');
 {
   const r=await signIn('/');
   ok('the bare domain joins the pool with no code in the link',
-     r.joined==='REG26X', 'joinPool got '+r.joined);
+     !!DEF && r.joined===DEF, 'joinPool got '+r.joined+', page default '+DEF);
   ok('and the URL stays clean', !r.url.includes('?'), r.url);
 }
 {
-  const r=await signIn('/?join=REG26X');
-  ok('an explicit ?join= link still works', r.joined==='REG26X', String(r.joined));
+  const r=await signIn('/?join='+DEF);
+  ok('an explicit ?join= link still works', r.joined===DEF, String(r.joined));
   ok('and the ?join= is cleared from the address bar afterwards',
      !r.url.includes('join='), r.url);
 }

@@ -2,6 +2,7 @@
    Everything here is a failure mode that has actually shipped in somebody's
    email-code sign-in at some point. */
 import fs from 'node:fs';
+import { makeCodes } from './codes-fake.mjs';
 
 const KEY = fs.readFileSync('/tmp/test_key.pem', 'utf8');
 const SA = JSON.stringify({ client_email: 'sa@t.iam.gserviceaccount.com', private_key: KEY });
@@ -26,7 +27,7 @@ function makeKV() {
     async put(k, v) { store.set(k, v); },
     async delete(k) { store.delete(k); } };
 }
-let PINS, SESSIONS;
+let PINS, SESSIONS, CODES = makeCodes();
 /* Rate-limiter bindings, injected per test. Empty by default, which is
    also the shape of a Cloudflare account that does not have the Rate
    Limiting API — the fail-open path. */
@@ -41,7 +42,7 @@ const denierFor = pre => { const seen = []; return { seen,
     return { success: !key.startsWith(pre) }; } }; };
 const thrower = () => ({ limit: async () => { throw new Error('limiter down'); } });
 
-const env = () => ({ PINS, SESSIONS, SA_JSON: SA, RESEND_KEY: 'k',
+const env = () => ({ PINS, SESSIONS, CODES, SA_JSON: SA, RESEND_KEY: 'k',
                      FROM_EMAIL: 'a@b.com', APP_ORIGIN: 'https://x.com',
                      ...LIMITS });
 
@@ -52,7 +53,7 @@ const call = (path, body, hdr = {}) => worker.fetch(new Request('https://x.com' 
 let pass = 0, fail = 0; const fails = [];
 const ok = (n, c, x = '') => { if (c) { pass++; console.log('  ok   ' + n); }
   else { fail++; fails.push(n + (x ? ' -> ' + x : '')); console.log('  FAIL ' + n + (x ? '  -> ' + x : '')); } };
-const reset = () => { PINS = makeKV(); SESSIONS = makeKV(); sent = [];
+const reset = () => { PINS = makeKV(); SESSIONS = makeKV(); CODES = makeCodes(); sent = [];
                       resendFails = false; LIMITS = {}; };
 const E = 'anconalee@yahoo.com';
 const getPin = () => sent[sent.length - 1].pin;
@@ -131,37 +132,36 @@ reset();
   const realNow = Date.now;
   let t = 1756000000000;                      // fixed start
   globalThis.Date.now = () => t;
+  /* v1.52.0: a code lives exactly 10 minutes from the moment it was asked
+     for, the promise the email makes. No windows, no grace. */
   await call('/api/request-code', { email: E });
   const pin = getPin();
-
-  t += 9 * 60 * 1000;                          // 9 minutes later
+  t += 10 * 60 * 1000 - 1000;                  // 9:59 later
   const a = await call('/api/verify-code', { email: E, code: pin });
-  ok('a code still works after 9 minutes', a.status === 200, String(a.status));
+  ok('a code still works at 9:59', a.status === 200, String(a.status));
 
-  t += 8 * 60 * 1000;                          // 17 minutes total
-  PINS = makeKV();                             // clear the attempt counter
-  const b = await call('/api/verify-code', { email: E, code: pin });
-  ok('and is refused after 17 minutes', b.status === 400, String(b.status));
+  PINS.store.delete('rl:' + E);
+  await call('/api/request-code', { email: E });
+  const pin2 = getPin();
+  t += 10 * 60 * 1000 + 1000;                  // 10:01 after the second request
+  const b = await call('/api/verify-code', { email: E, code: pin2 });
+  const bd = await b.json();
+  ok('and is refused at 10:01 as expired', b.status === 400 && bd.error === 'code_dead',
+     JSON.stringify(bd));
 
-  // The promise made in the email is "10 minutes". Prove that is never a lie.
-  t = 1756000000000;
+  // Every start second through a minute gets its full 10 minutes.
   let worst = Infinity;
-  for (let off = 0; off < 300; off += 7) {      // request all through one window
-    t = 1756000000000 + off * 1000;
-    PINS = makeKV(); sent = [];
+  for (let off = 0; off < 60; off += 7) {
+    t = 1756000000000 + 86400000 + off * 1000;
+    PINS.store.delete('rl:' + E);
     await call('/api/request-code', { email: E });
     const p = getPin();
-    let lastGood = 0;
-    for (let m = 1; m <= 20; m++) {
-      t = 1756000000000 + off * 1000 + m * 60000;
-      PINS = makeKV();
-      const rr = await call('/api/verify-code', { email: E, code: p });
-      if (rr.status === 200) lastGood = m; else break;
-    }
-    worst = Math.min(worst, lastGood);
+    t += 10 * 60 * 1000;                       // exactly 10:00
+    const rr = await call('/api/verify-code', { email: E, code: p });
+    worst = Math.min(worst, rr.status === 200 ? 10 : 0);
   }
   globalThis.Date.now = realNow;
-  ok('every code lasts at least the 10 minutes the email promises', worst >= 10,
+  ok('every code lasts the full 10 minutes the email promises', worst >= 10,
      'worst case was ' + worst + ' min');
 }
 
@@ -203,19 +203,20 @@ reset();
   const p = getPin();
   const wrong = String((+p + 500) % 1000000).padStart(6, '0');
 
-  // Sequential guessing — a real person retyping — must lock out. This is
-  // what the counter is for and it has to work.
+  // Sequential guessing: five wrong tries and the code is dead (v1.52.0).
   for (let i = 0; i < 5; i++) await call('/api/verify-code', { email: E, code: wrong });
-  ok('five sequential wrong guesses lock the address',
-     (await call('/api/verify-code', { email: E, code: wrong })).status === 429);
-  /* The lockout stops GUESSING; it must never strand the account's owner.
-     Checking the counter before comparing the code — and clearing it only
-     on success — made a permanent, remotely-triggered lock: guesses aimed
-     at an address locked out the person who actually holds that inbox,
-     with no path back in. A correct PIN is proof of inbox access and now
-     always wins. */
-  ok('the RIGHT code is still accepted while locked (no owner deadlock)',
-     (await call('/api/verify-code', { email: E, code: p })).status === 200);
+  const after = await call('/api/verify-code', { email: E, code: wrong });
+  ok('five sequential wrong guesses kill the code',
+     after.status === 400 && (await after.json()).error === 'code_dead');
+  /* The dead code is refused even though it is right; the owner is never
+     stranded, because asking for a new code always works (there is no
+     address lock left to sit on). */
+  const right = await call('/api/verify-code', { email: E, code: p });
+  ok('the RIGHT code is refused once dead', right.status === 400);
+  PINS.store.delete('rl:' + E);
+  await call('/api/request-code', { email: E });
+  ok('and a fresh code gets the owner straight in',
+     (await call('/api/verify-code', { email: E, code: getPin() })).status === 200);
 
   // Documented limit: KV cannot increment atomically, so parallel guesses
   // all read the same count. Asserted so that if it ever silently changes,

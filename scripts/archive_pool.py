@@ -12,7 +12,13 @@ Then the preseason pool can be wiped and the record still exists.
     # hide it from everyone but the owner when the season starts
     python scripts/archive_pool.py --to REALPOOLID --id preseason-2026 --hide
 
-Writes:  pools/{to}/archive/{id}
+    # v1.76.0, once: set the archive field on every league record
+    python scripts/archive_pool.py --hints
+
+Writes:  pools/{to}/archive/{id}, and pools/{to}.archive (v1.76.0): 'public'
+         if any archive is public, else 'owner' if any is owner-only, else
+         'none'. Phones read only the kind this says exists, so it is
+         rewritten after every change here.
 """
 
 import argparse, re, sys
@@ -20,10 +26,21 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 
 
+def archive_hint(db, pid):
+    """Recompute pools/{pid}.archive from the archive documents. Returns it."""
+    states = {(d.to_dict() or {}).get("state")
+              for d in db.collection("pools").document(pid).collection("archive").stream()}
+    hint = "public" if "public" in states else "owner" if "owner" in states else "none"
+    db.collection("pools").document(pid).set({"archive": hint}, merge=True)
+    return hint
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--from", dest="src", help="pool to archive")
-    ap.add_argument("--to", required=True, help="pool that will hold the record")
+    ap.add_argument("--to", help="pool that will hold the record")
+    ap.add_argument("--hints", action="store_true",
+                    help="v1.76.0: set the archive field on every league record, then stop")
     ap.add_argument("--label", default="")
     ap.add_argument("--note", default="")
     ap.add_argument("--id", help="archive doc id (defaults from the label)")
@@ -40,6 +57,17 @@ def main():
 
     firebase_admin.initialize_app(credentials.Certificate("serviceAccount.json"))
     db = firestore.client()
+    return run(db, a)
+
+
+def run(db, a):
+    if a.hints:
+        for p in db.collection("pools").stream():
+            print(f"  {p.id}: archive = {archive_hint(db, p.id)}")
+        return 0
+    if not a.to:
+        print("--to is required")
+        return 1
     dest = db.collection("pools").document(a.to).collection("archive")
 
     # state-change / delete mode
@@ -53,10 +81,12 @@ def main():
                 print(f"No archive {a.id}")
                 return 1
             doc.delete()
+            archive_hint(db, a.to)
             print(f"{a.id} deleted permanently. The tab is gone and so is the record.")
             return 0
         st = "public" if a.show else "owner" if a.hide else "off"
         doc.set({"state": st}, merge=True)
+        archive_hint(db, a.to)
         msg = {"public": "visible to everyone",
                "owner":  "visible to you only, marked hidden",
                "off":    "gone completely, including for you. Data kept."}[st]
@@ -102,6 +132,7 @@ def main():
         "standings": rows, "weeks": weeks,
         "archivedAt": firestore.SERVER_TIMESTAMP,
     })
+    archive_hint(db, a.to)
 
     print(f"""
 Archived to pools/{a.to}/archive/{aid}

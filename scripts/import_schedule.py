@@ -153,8 +153,6 @@ def main():
             batch.commit(); batch = db.batch()
     batch.commit()
     print(f"Wrote {n} games to seasons/{season_id}/games")
-    if kept:
-        print(f"  ({kept} already final — kept their scores, refreshed only the schedule)")
     # A kickoff that MOVED: every pick already saved for that game still
     # carries the old time as the moment it may be shown to the league.
     # Put it back on the real kickoff, in every league (repin_reveals.py).
@@ -162,6 +160,12 @@ def main():
         from repin_reveals import repin, report
         print(f"{len(moved)} game(s) changed kickoff time: {', '.join(sorted(moved))}")
         report(repin(db, season_id, only=moved), True)
+    # The app reads the season from ONE document (scripts/schedule_doc.py),
+    # so an import has to rebuild it or the app keeps the old schedule.
+    from schedule_doc import build_schedule
+    print(f"Schedule doc rebuilt: {build_schedule(db, season_id)} games in seasons/{season_id}/meta/schedule")
+    if kept:
+        print(f"  ({kept} already final — kept their scores, refreshed only the schedule)")
 
     # A re-import's doc id is built from the matchup, not just the week —
     # deliberately, so a game already final never gets walked over (see the

@@ -22,7 +22,8 @@ import fs from 'fs';
 import path from 'path';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
-let src = fs.readFileSync(path.join(HERE, '../../worker/live.js'), 'utf8');
+// LIVE_FILE: a broken copy, for progress-breaks.mjs.
+let src = fs.readFileSync(process.env.LIVE_FILE || path.join(HERE, '../../worker/live.js'), 'utf8');
 /* Same trick nudge.test.mjs uses: route the two Firestore readers
    through swappable bindings, and export remind() plus the slate helper
    so a fixture can be built in the same terms the sender thinks in. */
@@ -37,8 +38,9 @@ export { remind, etSlate, SLATE_NAMES, TIERS };
 export function __setQuery(f){ fsQueryImpl = f; }
 export function __setGet(f){ fsGetImpl = f; }
 `;
-fs.writeFileSync('/tmp/live.send.mjs', src);
-const M = await import('/tmp/live.send.mjs');
+const OUT = '/tmp/live.send.' + process.pid + '.mjs';
+fs.writeFileSync(OUT, src);
+const M = await import(OUT);
 
 let pass = 0, fail = 0;
 const ok = (n, c, x = '') => { c ? (pass++, console.log('  ok   ' + n))
@@ -59,7 +61,9 @@ const env = (over = {}) => ({
 });
 
 /* fixture: { games:[...], roster:{uid:{name,tokens,tz,prefs}}, picks:[...] } */
+let PICK_READS = 0;
 const install = fx => {
+  PICK_READS = 0;
   M.__setQuery(async (e, parent, coll, where) => {
     if (coll === 'pools') return [{ _id: 'p1', season: '2026' }];
     if (coll === 'games') {
@@ -69,10 +73,15 @@ const install = fx => {
       const hi = (where.find(w => w[1] === 'LESS_THAN') || [])[2];
       return fx.games.filter(g => g.kickoff > lo && g.kickoff < hi);
     }
-    if (coll === 'picks') return fx.picks || [];
+    if (coll === 'picks') { PICK_READS++; return fx.picks || []; }
     return [];
   });
-  M.__setGet(async (e, p) => (/roster$/.test(p) ? fx.roster : null));
+  M.__setGet(async (e, p) => {
+    if (/roster$/.test(p)) return fx.roster;
+    const m = p.match(/progress\/(\d+)$/);
+    if (m && fx.progress && fx.progress[m[1]]) return fx.progress[m[1]];
+    return null;
+  });
 };
 
 const run = async (fx, e = env()) => {
@@ -327,6 +336,42 @@ console.log('\n8. Nothing upcoming, nothing done');
     kickoff: new Date(now + 5 * 24 * 3600e3) }], roster: roster(), picks: [] });
   ok('a game five days out is not a reminder yet', out.length === 0,
      JSON.stringify(out));
+}
+
+console.log('\n9. v1.53.0: the progress document, used only to skip');
+{
+  const games = [0, 5].map(off => ({ _id: 'q' + off, wk: 2, status: 'scheduled',
+    kickoff: new Date(now + (200 + off) * 60000) }));
+  const two = roster({ p2: { name: 'Ann', tokens: ['t2'], tz: AWAKE_TZ } });
+  const pk = (uid, gid, winner = 'X') => ({ uid, gameId: gid, wk: 2, winner });
+
+  let out = await run({ games, roster: roster(), picks: [], progress: { 2: { p1: 'q0,q5' } } });
+  ok('their own app says done: no alert', out.length === 0, JSON.stringify(out));
+  ok('and the picks are not read at all', PICK_READS === 0, String(PICK_READS));
+
+  out = await run({ games, roster: roster(), picks: [pk('p1', 'q0'), pk('p1', 'q5')],
+                    progress: { 2: { p1: 'q0' } } });
+  ok('it says one missing but the real picks are complete: no alert', out.length === 0, JSON.stringify(out));
+  ok('checked against the real picks exactly once', PICK_READS === 1, String(PICK_READS));
+
+  out = await run({ games, roster: roster(), picks: [pk('p1', 'q0')], progress: { 2: { p1: '' } } });
+  ok('an empty entry is checked, and the count comes from the real picks', out.length === 1 && out[0].n === 1,
+     JSON.stringify(out));
+
+  out = await run({ games, roster: roster(), picks: [], progress: { 2: { p1: 'zz1,zz2' } } });
+  ok('an entry naming other games does not count as done', out.length === 1 && out[0].n === 2, JSON.stringify(out));
+
+  out = await run({ games, roster: two, picks: [pk('p2', 'q0'), pk('p2', 'q5')], progress: { 2: {} } });
+  ok('no entry (an old app) falls back to the real picks', out.length === 1 && out[0].uid === 'p1',
+     JSON.stringify(out));
+
+  out = await run({ games, roster: two, picks: [], progress: { 2: {} } });
+  ok('two people to remind, the picks read once', out.length === 2 && PICK_READS === 1,
+     out.length + ' alerts, ' + PICK_READS + ' reads');
+
+  out = await run({ games, roster: roster(), picks: [pk('p1', 'q0', null), pk('p1', 'q5')],
+                    progress: { 2: { p1: 'q5' } } });
+  ok('a cleared pick still counts as missing', out.length === 1 && out[0].n === 1, JSON.stringify(out));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

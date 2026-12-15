@@ -824,16 +824,11 @@ const MUTATIONS = [
      the regression suite. Assertion names there carry a scenario tag in
      front ("[w6 12p promo, ...] the place matches the rules"), so an
      expected name matches a failure that ends with it. ---- */
-  [72, 'bar: show the place one too high', "${mi>=0?ordinal(mi+1):'&ndash;'}${arrow}", "${mi>=0?ordinal(mi):'&ndash;'}${arrow}",
-   ['the place matches the rules'], 'week5'],
-  [73, 'bar: flip the arrow', "return (before<0||now<0)?0:before-now;", "return (before<0||now<0)?0:now-before;",
-   ['the arrow is the move since the latest final'], 'week5'],
-  [74, 'bar: measure the move from the FIRST final, not the latest', "const last=[...fin].sort((a,b)=>b.kick-a.kick)[0];", "const last=[...fin].sort((a,b)=>a.kick-b.kick)[0];",
-   ['the arrow is the move since the latest final'], 'week5'],
-  [75, 'bar: count live games as final', "const fin=gs.filter(isFinal).length, mv=weekMove(wk);", "const fin=gs.filter(isLive).length, mv=weekMove(wk);",
-   ['the games count is finals over games'], 'week5'],
-  [76, 'points sheet: pay a losing pick', "ok=R&&p.winner===R, pts=ok?(conf?pay(p.weight,N):1):0;", "ok=R&&p.winner===R, pts=conf?pay(p.weight,N):1;",
-   ['every line pays what the rules say, tick on a win and cross on a loss', 'and the lines add up to the total'], 'week5'],
+  /* [72] retired in v1.75.0: it broke the week-so-far boxes (bar: show the place one too high), which were removed with the glass tab bar. */
+  /* [73] retired in v1.75.0: it broke the week-so-far boxes (bar: flip the arrow), which were removed with the glass tab bar. */
+  /* [74] retired in v1.75.0: it broke the week-so-far boxes (bar: measure the move from the FIRST final, not the latest), which were removed with the glass tab bar. */
+  /* [75] retired in v1.75.0: it broke the week-so-far boxes (bar: count live games as final), which were removed with the glass tab bar. */
+  /* [76] retired in v1.75.0: it broke the week-so-far boxes (points sheet: pay a losing pick), which were removed with the glass tab bar. */
   [77, 'records: count games from later weeks too', "if(Number(w)>Number(upto)||!isFinal(g))return;", "if(!isFinal(g))return;",
    ["every record is the club's results through this week"], 'week5'],
   [78, 'week strip: show the week before\'s points', "const r=((STANDINGS[ME]||{}).weeks||{})[String(w)];", "const r=((STANDINGS[ME]||{}).weeks||{})[String(w-1)];",
@@ -849,8 +844,7 @@ const MUTATIONS = [
    ['both scores on every card start at the same height'], 'week5'],
   [83, 'card: drop the 42px badge box, so the records drift apart', ".mbox{height:42px;display:grid;place-items:center}", ".mbox{display:grid;place-items:center}",
    ['and the two records on a card sit on one line'], 'week5'],
-  [84, 'bar: pin the down arrow to the top like the up one', ".cellbtn .mv5.dn{bottom:0;align-items:flex-end;color:#E4564A}", ".cellbtn .mv5.dn{top:0;align-items:flex-end;color:#E4564A}",
-   ["the down arrow's tip is on the bottom of the letters"], 'week5'],
+  /* [84] retired in v1.75.0: it broke the week-so-far boxes (bar: pin the down arrow to the top like the up one), which were removed with the glass tab bar. */
   [85, 'strip: lift the finished numbers again', ".wk.y b{position:relative;transform:translateX(-6px)}", ".wk.y b{position:relative;transform:translate(-6px,-4px)}",
    ['every week number sits on one line, faded or not'], 'week5'],
   [86, 'fonts: drop the plain zero from the mono stack', ".mono{font-family:'Roboto','Roboto Mono'", ".mono{font-family:'Roboto Mono'",
@@ -926,7 +920,7 @@ const MUTATIONS = [
    ['every final badge is +points for a right pick, 0 of points for a wrong one'], 'v44:5'],
   [118, 'tabs: stop opening at the top', "  try{ window.scrollTo(0,0); }catch(e){}\n  if(state.tab!=='standings'", "  \n  if(state.tab!=='standings'",
    ['switching tabs always lands at the top'], 'v44:6'],
-  [120, 'rivals: count a removed player against your two', "const myRivals=()=>(RIVALS[ME]||[]).filter(u=>u!==ME&&PLAYERS.includes(u));", "const myRivals=()=>(RIVALS[ME]||[]).filter(u=>u!==ME);",
+  [120, 'rivals: count a removed player against your two', "const myRivals=()=>(RIVALS[ME]||[]).filter(u=>u!==ME&&nowPlayers().includes(u));", "const myRivals=()=>(RIVALS[ME]||[]).filter(u=>u!==ME);",
    ['a removed player in your list is ignored, not counted against your two'], 'v44:7'],
   [121, 'rivals: record counts the other way round', "    const r=a>b?'w':a<b?'l':'t';", "    const r=a<b?'w':a>b?'l':'t';",
    ['the Season view shows the rivalry record, and it matches the oracle', 'its weeks-won numbers match the oracle', 'weeks you won sit on your side in green, theirs on their side in red, ties below'], 'v44:7'],
@@ -953,7 +947,7 @@ const MUTATIONS = [
   [133, 'wrap: share an empty canvas', "  const cv=wrapCanvas(W);", "  const cv=document.createElement('canvas'); cv.width=1080; cv.height=1350;",
    ['a real picture: paper, a masthead in ink, and the club colours'], 'v44:15'],
   /* v1.44.1: the page and its data file always travel together. */
-  [134, 'data file: back to one unversioned address', '<script type="module" src="./firebase-init.js?v=1.44.10"></script>', '<script type="module" src="firebase-init.js"></script>',
+  [134, 'data file: back to one unversioned address', '<script type="module" src="./firebase-init.js?v=1.60.0"></script>', '<script type="module" src="firebase-init.js"></script>',
    ["both the preload and the script ask for firebase-init.js at this page's version"], 'v44:19'],
   [135, 'data file: no self-heal when the save is missing', "  if(typeof PS.setRivals!=='function'){", "  if(false){",
    ['a page missing the save reloads itself instead of saying "did not save"'], 'v44:19'],
@@ -984,24 +978,33 @@ const MUTATIONS = [
    ['the legend explains the red box: No pick, right after Wrong'], 'v44:24'],
   [147, 'grid: the Wrong swatch loses its strike', ".lg-miss{background:linear-gradient(", ".lg-miss{background-color:transparent;--x:linear-gradient(",
    ['the Wrong swatch carries a strike, like a wrong cell'], 'v44:24'],
-  /* v1.44.8 shared places on a finished week (from the test copy's v1.45.0). */
-  [148, 'grid: row number instead of place', "<div class=\"plrank mono\">${nothingYet?'&middot;':gPlace[i]}</div>", "<div class=\"plrank mono\">${nothingYet?'&middot;':i+1}</div>",
-   ['the Grid shows the same shared place'], 'v44:25'],
-  [149, 'standings: row number instead of place', "<div class=\"rank mono\">${sPlace[i]}${mv?", "<div class=\"rank mono\">${i+1}${mv?",
-   ['Standings, This week: the two share one place'], 'v44:25'],
-  [150, 'places: ignore the tiebreaker', "placesOf(rows,(a,b)=>a.pts===b.pts&&wkTb(a.p,b.p)===0)", "placesOf(rows,(a,b)=>a.pts===b.pts)",
-   ['the rest of the level group, separated by their guesses, do not share'], 'v44:25'],
-  [151, 'places: shared mid-week and on the Season view too', "  const sPlace=view==='week'&&weekDone\n    ? placesOf", "  const sPlace=true\n    ? placesOf",
-   ['the Season view still numbers 1 to N'], 'v44:25'],
-  /* v1.44.9 the perfect-week trophy. */
-  [152, 'trophy: only the scorer flag again', "  return Math.max((STANDINGS[pl]||{}).perfectWeeks||0, perfectWeekList(pl).length);", "  return (STANDINGS[pl]||{}).perfectWeeks||0;",
-   ['a finished week with every game right: the trophy shows on Season'], 'v44:26'],
-  [153, 'trophy: not on the week view', "    const pw=view==='week'&&weekDone&&perfectWeekList(r.p).includes(Number(wk));", "    const pw=false;",
-   ['This week, week 1: the trophy on the perfect row'], 'v44:26'],
-  [154, 'trophy: waits for the scorer on the week on screen', "  if(w!==state.week)return false;", "  return false;",
-   ['mine too, from my own picks, though no record says so yet'], 'v44:26'],
-  [155, 'trophy: one game short still counts', "Number(r.hits)===gs.length", "Number(r.hits)>=gs.length-1",
-   ['one game short: no trophy'], 'v44:26'],
+  /* v1.45.0 Help folded into Settings as How to play. */
+  /* [148] retired in v1.74.0: the old full guide it broke is gone (the answers are the guide now). */
+  [149, 'how to play: reading it is not counted as help', "usageTab($('#howTo').open||subNow()==='help'?'help':'settings')", "usageTab('settings')",
+   ['time spent reading How to play is recorded as help'], 'v44:25'],
+  [150, 'how to play: returning to Settings forgets it is open', "usageTab(t.dataset.tab==='settings'&&(subNow()==='help'||($('#howTo')&&$('#howTo').open))?'help':t.dataset.tab)", "usageTab(t.dataset.tab)",
+   ['coming back to Settings with it still open keeps counting help'], 'v44:25'],
+  /* [151] retired in v1.74.0: the old full guide it broke is gone (the answers are the guide now). */
+  /* [152] retired in v1.74.0: the old full guide it broke is gone. */
+  [153, 'walkthrough points at the old Help tab again', "It's all under <b>League</b>, then <b>Help</b>, whenever you want it.", "It's all in the <b>Help</b> tab whenever you want it.",
+   ['nothing tells a player to open "the Help tab"', 'the walkthrough points to How to play in Settings'], 'v44:25'],
+  /* [154] retired in v1.74.0: the old full guide it broke is gone. */
+  /* v1.45.0 shared places, found by the planted pair in the test pool. */
+  [155, 'grid: row number instead of place', "<div class=\"plrank mono\">${nothingYet?'&middot;':gPlace[i]}</div>", "<div class=\"plrank mono\">${nothingYet?'&middot;':i+1}</div>",
+   ['the Grid shows the same shared place'], 'v44:26'],
+  [156, 'standings: row number instead of place', "<div class=\"rank mono\">${sPlace[i]}${mv?", "<div class=\"rank mono\">${i+1}${mv?",
+   ['Standings, This week: the two share one place'], 'v44:26'],
+  [157, 'places: ignore the tiebreaker', "placesOf(rows,(a,b)=>a.pts===b.pts&&wkTb(a.p,b.p)===0)", "placesOf(rows,(a,b)=>a.pts===b.pts)",
+   ['the rest of the level group, separated by their guesses, do not share'], 'v44:26'],
+  [158, 'places: shared mid-week and on the Season view too', "  const sPlace=view==='week'&&weekDone\n    ? placesOf", "  const sPlace=true\n    ? placesOf",
+   ['the Season view still numbers 1 to N'], 'v44:26'],
+  /* v1.74.0 the answers are the guide now, in the box standard */
+  [159, 'answers: the boxes blend into the sheet', '.ans-box{background:var(--box);', '.ans-box{background:var(--sheet);',
+   ['each answer box stands out from the sheet'], 'v44:25'],
+  [160, 'answers: the pay cells blend into their box', '.hp-cell{background:var(--shell-3);', '.hp-cell{background:var(--box);',
+   ['the pay table cells stand out from their box'], 'v44:25'],
+  [161, 'answers: the walkthrough row is gone', "      +'<button type=\"button\" class=\"sl-row\" id=\"hpReplay\">", "      +'<button type=\"button\" class=\"sl-row\" id=\"hpReplayX\">",
+   ['no old full guide; the questions end with the walkthrough row', '"Show me the walkthrough again" still opens the walkthrough'], 'v44:25'],
 ];
 
 function runSuite(suite = 'regress') {

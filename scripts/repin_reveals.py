@@ -47,9 +47,12 @@ def repin(db, season_id, only=None, now=None, fix=True, log=print):
     now = now or datetime.now(timezone.utc)
     season_id = str(season_id)
     games = {}
+    by_week = {}              # wk -> [(kickoff, id)] for every game: which one is last
     for d in db.collection("seasons").document(season_id).collection("games").stream():
         g = d.to_dict() or {}
         k = _utc(g.get("kickoff"))
+        if k is not None and isinstance(g.get("wk"), int):
+            by_week.setdefault(g["wk"], []).append((k, d.id))
         if k is None or (only is not None and d.id not in only):
             continue
         if k <= now:
@@ -100,6 +103,31 @@ def repin(db, season_id, only=None, now=None, fix=True, log=print):
                 rd["count"] = sum(len(v) for v in picks.values() if isinstance(v, dict))
                 rref.set(rd)
                 log(f"  pool {pool.id}: took {took} pick(s) back out of reveals/{wk}")
+        # v1.86.0 (Fable's pre-switch audit, finding 3). The tiebreaker is the
+        # week's LAST game (index.html tbGame: latest kickoff, then id). When
+        # a move changes which game that is (Week 18 times set in January, a
+        # flexed Sunday night), a guess entered earlier still names the old
+        # game and would open at ITS kickoff, while others can still change
+        # theirs. Every guess of the week follows the real last game.
+        for wk in sorted({w for _, w in games.values() if isinstance(w, int)}):
+            if not by_week.get(wk):
+                continue
+            last_k, last_id = max(by_week[wk])
+            if last_k <= now:
+                continue
+            for d in pref.collection("tiebreaks").where("wk", "==", wk).stream():
+                v = d.to_dict() or {}
+                was = _utc(v.get("revealAt"))
+                if v.get("gameId") == last_id and was == last_k:
+                    continue
+                row = next((r for r in out if r["pool"] == pool.id and r["kind"] == "tiebreaks" and r["id"] == d.id), None)
+                if row:               # already reported above for its old game: one line, the final answer
+                    row.update(game=last_id, now=last_k)
+                else:
+                    out.append({"pool": pool.id, "kind": "tiebreaks", "id": d.id, "game": last_id,
+                                "was": was, "now": last_k, "exposed": was is not None and was <= now})
+                if fix:
+                    d.reference.set({"gameId": last_id, "revealAt": last_k}, merge=True)
     return out
 
 
