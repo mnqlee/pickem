@@ -51,7 +51,8 @@ async function context() {
       const s = document.getElementById('lgStrip');
       window.__f.push({ t: Math.round(performance.now() - t0), y: Math.round(scrollY), cov,
         name: s && !s.classList.contains('hide') ? (s.querySelector('b') || {}).textContent || '' : null,
-        cd: (() => { const c = document.getElementById('countdown'); return c && c.offsetWidth ? Math.round(c.getBoundingClientRect().right) : null; })() });
+        cd: (() => { const c = document.getElementById('countdown'); return c && c.offsetWidth ? Math.round(c.getBoundingClientRect().right) : null; })(),
+        cl: (() => { const c = document.querySelector('#clock .dot'), t = document.querySelector('#clock .txt') || document.getElementById('countdown'); return c && c.offsetWidth && t ? Math.round(c.getBoundingClientRect().left) + '/' + Math.round(t.getBoundingClientRect().left) : null; })() });
       if (window.__f.length < 4000) requestAnimationFrame(f); };
     requestAnimationFrame(f);
   });
@@ -107,6 +108,8 @@ async function checks(appFile, only) {
       ok('A', 'the league name is in on the first frame without the cover', (shown(fr)[0] || {}).name && shown(fr)[0].name.length > 3, J(shown(fr)[0]));
       /* Lee's phone, Dec 17: the gold countdown opened left of its spot and jumped right
          when the fresh load landed (the word 'Updating' was added after it). */
+      const cls = [...new Set(shown(fr).map(x => x.cl).filter(x => x != null))];
+      ok('A', 'the dot and the time never move either (their left edges, every frame)', cls.length === 1, JSON.stringify(cls));
       const cds = [...new Set(shown(fr).map(x => x.cd).filter(x => x != null))];
       ok('A', 'the countdown never moves while it opens (one position on every frame)', cds.length === 1, JSON.stringify(cds));
       ok('A', 'the countdown was measured while the copy was refreshing', shown(fr).some(x => x.cd != null), '');
@@ -140,7 +143,7 @@ async function checks(appFile, only) {
       ok('C', 'once the open has settled, a scroll the app makes is not undone', await page.evaluate(() => Math.round(scrollY)) === 600, await page.evaluate(() => scrollY));
       /* a programmatic tab arrival (no touch) still opens the tab at the top */
       await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));   // a return: held at 600
-      await page.evaluate(() => window.scrollTo(0, 60)); await page.waitForTimeout(150);
+      await page.evaluate(() => window.scrollTo(0, 660)); await page.waitForTimeout(150);   // down the page: the jump's direction (toward the top is let go, see D)
       ok('C', 'a return holds the page where it was', await page.evaluate(() => Math.round(scrollY)) === 600, await page.evaluate(() => scrollY));
       await page.evaluate(() => document.querySelector('.tab[data-tab="standings"]').click()); await page.waitForTimeout(250);
       ok('C', 'during a hold, a tab the app opens still opens at the top', await page.evaluate(() => Math.round(scrollY)) === 0 && await page.evaluate(() => document.body.dataset.tab) === 'standings');
@@ -158,7 +161,7 @@ async function checks(appFile, only) {
       await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
       await page.waitForTimeout(200);
       await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
-      await page.evaluate(() => { window.__f = []; window.scrollBy(0, -70); });
+      await page.evaluate(() => { window.__f = []; window.scrollBy(0, 70); });
       await page.waitForTimeout(150);
       await page.evaluate(() => window.scrollBy({ top: 64, behavior: 'smooth' }));
       await page.waitForTimeout(700);
@@ -168,10 +171,64 @@ async function checks(appFile, only) {
       const fr = await page.evaluate(() => window.__f);
       ok('D', 'no frame after coming back shows the page moved', fr.length > 10 && fr.every(x => x.y === y0), fr.filter(x => x.y !== y0).slice(0, 3).map(x => x.y).join(','));
       await page.waitForTimeout(5400);
-      await page.evaluate(() => window.scrollTo(0, 100)); await page.waitForTimeout(150);
-      ok('D', 'the hold after a return ends by itself', await page.evaluate(() => Math.round(scrollY)) === 100, await page.evaluate(() => scrollY));
+      await page.evaluate(y => window.scrollTo(0, y + 200), y0); await page.waitForTimeout(150);   // down the page: what a hold would undo
+      ok('D', 'the hold after a return ends by itself', await page.evaluate(() => Math.round(scrollY)) === y0 + 200, await page.evaluate(() => scrollY));
       ok('D', 'no page errors', errors.length === 0, errors.join(' | '));
       await page.close();
+      /* v1.86.6 (Fable's review) the four cases the first version missed */
+      const p2 = (await go(ctx, {})).page;
+      await p2.waitForFunction(() => !document.body.classList.contains('snap-refreshing') && document.querySelectorAll('#slate .card').length > 0, null, { timeout: 15000 });
+      await p2.click('.tab[data-tab="picks"]'); await p2.waitForTimeout(300);
+      await p2.mouse.move(195, 500); await p2.mouse.wheel(0, 900); await p2.waitForTimeout(900);
+      const hide = () => p2.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+      const show = () => p2.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+      /* 1.1 the page moves while the app is away */
+      const a0 = await p2.evaluate(() => Math.round(scrollY));
+      await hide(); await p2.evaluate(() => window.scrollBy(0, 70)); await p2.waitForTimeout(150);
+      await show(); await p2.waitForTimeout(250);
+      const a1 = await p2.evaluate(() => Math.round(scrollY));
+      ok('D', 'a page that moved while the app was away is put back where the player left it (Fable 1.1)', a0 > 300 && a1 === a0, `${a0} -> ${a1}`);
+      /* 1.3 something is added above while held: the card under the player's eyes stays put */
+      const c0 = await p2.evaluate(() => { const c = [...document.querySelectorAll('#slate .card')].find(x => x.getBoundingClientRect().top > 160); window.__c = c; return Math.round(c.getBoundingClientRect().top); });
+      await p2.evaluate(() => { const d = document.createElement('div'); d.style.height = '86px'; d.id = '__above'; const s = document.getElementById('slate'); s.insertBefore(d, s.firstChild); });
+      await p2.waitForTimeout(300);
+      const c1 = await p2.evaluate(() => Math.round(window.__c.getBoundingClientRect().top));
+      ok('D', 'something added above while held: the card being looked at does not move (Fable 1.3)', Math.abs(c1 - c0) <= 1, `${c0} -> ${c1}`);
+      await p2.evaluate(() => document.getElementById('__above').remove()); await p2.waitForTimeout(200);
+      /* 1.2 the iPhone clock tap: a smooth scroll to the top with no touch */
+      await hide(); await show(); await p2.waitForTimeout(100);
+      await p2.evaluate(() => window.scrollTo({ top: 0, behavior: 'smooth' })); await p2.waitForTimeout(1200);
+      ok('D', 'a scroll to the top with no touch (the iPhone clock tap) is not undone (Fable 1.2)', await p2.evaluate(() => Math.round(scrollY)) === 0, await p2.evaluate(() => scrollY));
+      /* 1.2 a finger already down when the app comes back: its first move ends the hold */
+      await p2.evaluate(() => window.scrollTo(0, 800)); await p2.waitForTimeout(100);
+      await hide(); await show(); await p2.waitForTimeout(100);
+      await p2.evaluate(() => { document.dispatchEvent(new Event('touchmove', { bubbles: true })); window.scrollTo(0, 1100); });
+      await p2.waitForTimeout(200);
+      ok('D', 'a finger already down that moves is let go at once (touchmove ends the hold)', await p2.evaluate(() => Math.round(scrollY)) === 1100, await p2.evaluate(() => scrollY));
+      await p2.close();
+      /* v1.86.6 (Fable re-check 2.1) the cards redraw while held, THEN something is added above */
+      const p3 = (await go(ctx, {})).page;
+      await p3.waitForFunction(() => !document.body.classList.contains('snap-refreshing') && document.querySelectorAll('#slate .card').length > 0, null, { timeout: 15000 });
+      await p3.click('.tab[data-tab="picks"]'); await p3.waitForTimeout(300);
+      await p3.mouse.move(195, 500); await p3.mouse.wheel(0, 900); await p3.waitForTimeout(900);
+      await p3.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+      await p3.waitForTimeout(150);
+      const r0 = await p3.evaluate(() => { const c = [...document.querySelectorAll('#slate .card')].find(x => x.getBoundingClientRect().top > 160); window.__id = c.dataset.game; return Math.round(c.getBoundingClientRect().top); });
+      await p3.evaluate(() => window.__pushWeek()); await p3.waitForTimeout(250);
+      await p3.evaluate(() => document.getElementById('updbar').classList.remove('hide'));   // the real "new version" bar, above the games
+      await p3.waitForTimeout(300);
+      const r1 = await p3.evaluate(() => Math.round(document.querySelector(`#slate .card[data-game="${window.__id}"]`).getBoundingClientRect().top));
+      ok('D', 'after the cards redraw, something added above still does not move the card being looked at (Fable re-check 2.1)', Math.abs(r1 - r0) <= 1, `${r0} -> ${r1}`);
+      await p3.close();
+      /* v1.86.6 (Fable re-check, untested break) a real finger: a tap ends the hold */
+      const tc = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+      await tc.addInitScript(() => { try { localStorage.setItem('ps_pool', 'p_test'); localStorage.setItem('ps_onboarded', '1'); } catch (e) {} });
+      const tp = (await go(tc, {})).page;
+      await tp.waitForFunction(() => document.getElementById('boot').classList.contains('hide') && document.querySelectorAll('#slate .card').length > 0, null, { timeout: 15000 });
+      await tp.touchscreen.tap(3, 620); await tp.waitForTimeout(150);
+      await tp.evaluate(() => window.scrollTo(0, 500)); await tp.waitForTimeout(200);
+      ok('D', 'a real finger tap ends the hold at once (touch events, not a mouse)', await tp.evaluate(() => Math.round(scrollY)) === 500, await tp.evaluate(() => scrollY));
+      await tc.close();
     }
 
     if (want('E')) {
@@ -197,17 +254,27 @@ const J = JSON.stringify;
 
 /* ---------- on-purpose breaks ---------- */
 const BREAKS = [
-  ['H1 nothing is put back', "if(Math.abs((window.scrollY||0)-HOLD.y)>1){", "if(false){", 'A'],
+  ['H1 nothing is put back', "  try{ window.scrollTo({top:HOLD.y,left:0,behavior:'instant'}); }catch(_){ window.scrollTo(0,HOLD.y); }\n  requestAnimationFrame", "  requestAnimationFrame", 'A'],
   ['H2 the hold is never started on open', "holdStill(20000);   // from the first paint", "/*holdStill(20000);*/   // from the first paint", 'A'],
   ['H3 the hold ends when the cover lifts (before the fresh data)', "  try{ holdRepin(); }catch(_){}   // v1.86.5 where the cover lifts", "  try{ holdEnd(); }catch(_){}   // v1.86.5 where the cover lifts", 'A'],
-  ['H4 a touch does not end it (the player is fought)', "['pointerdown','touchstart','wheel','keydown'].forEach(t=>addEventListener(t,holdEnd", "[].forEach(t=>addEventListener(t,holdEnd", 'B'],
+  ['H4 a touch does not end it (the player is fought)', "['pointerdown','touchstart','touchmove','wheel','keydown'].forEach(t=>addEventListener(t,holdEnd", "[].forEach(t=>addEventListener(t,holdEnd", 'B'],
   ['H5 it never lets go after the open', "function holdSettle(){ if(HOLD.y!=null)HOLD.until=performance.now()+HOLD_AFTER; }", "function holdSettle(){}", 'C'],
-  ['H6 a return to the app is not held', "if(document.visibilityState==='visible')holdStill(HOLD_AFTER*2); else holdEnd();", "if(document.visibilityState!=='visible')holdEnd();", 'D'],
-  ['H7 a return puts the page back at the top', "function holdStill(ms){ HOLD.y=Math.round(window.scrollY||0);", "function holdStill(ms){ HOLD.y=0;", 'D'],
+  ['H6 a return to the app is not held', "if(document.visibilityState==='visible')holdReturn(); else {", "if(false)holdReturn(); else {", 'D'],
+  ['H7 a return puts the page back at the top', "  HOLD.y=hy;\n", "  HOLD.y=0;\n", 'D'],
   ['H8 the hold after a return never ends', "if(performance.now()>HOLD.until){ holdEnd(); return; }", "if(false){ holdEnd(); return; }", 'D'],
   ['H10 the word Updating comes back after the countdown', "nothing in the header moves or changes while it opens. */", "*/ body.snap-refreshing .clock::after{content:'Updating';margin-left:8px;font-size:9px;letter-spacing:.14em;font-weight:800;color:var(--ink-mute,#9a978f);animation:pulse 1.6s infinite} /*", 'A'],
   ['H11 the dot blinks faster while it refreshes', "nothing in the header moves or changes while it opens. */", "*/ body.snap-refreshing .clock .dot{animation:pulse .8s infinite} /*", 'A'],
-  ['H9 a tab the app opens is undone by the hold', "  try{ window.scrollTo(0,0); holdRepin(); }catch(e){}", "  try{ window.scrollTo(0,0); }catch(e){}", 'C'],
+  ['H19 a real finger does not end it', "['pointerdown','touchstart','touchmove','wheel','keydown']", "['touchmove','wheel','keydown']", 'D'],
+  ['H20 no new anchor after the cards redraw', "if(!bt||bt.classList.contains('hide'))holdAnchor(); } }catch(_){}\n}", "} }catch(_){}\n}", 'D'],
+  ['H12 a return pins wherever the page is by then', "  const hy=HOLD.hy; HOLD.hy=null;", "  const hy=null; HOLD.hy=null;", 'D'],
+  ['H13 a scroll to the top with no touch is undone', "  if(y<HOLD.y&&y>=0){ holdEnd(); return; }", "", 'D'],
+  ['H14 touchmove does not end it', "['pointerdown','touchstart','touchmove','wheel','keydown']", "['pointerdown','touchstart','wheel','keydown']", 'D'],
+  ['H15 the browser keeping the page steady is undone', "  if(HOLD.a&&HOLD.a.isConnected){ const r=HOLD.a.getBoundingClientRect(); if(r.height&&Math.abs(r.top-HOLD.at)<=1){ HOLD.y=Math.round(y); return; } }", "", 'D'],
+  /* (no H18: the anchor skips pinned elements, but bootHide also re-pins once the cover is gone, so
+     neither alone can be broken to a visible fault in Chromium. Kept as defence in depth.) */
+  ['H16 the dot is pushed left while it refreshes', "nothing in the header moves or changes while it opens. */", "*/ body.snap-refreshing #clock .dot{margin-right:24px} /*", 'A'],
+  /* (H9 retired, v1.86.6: a scroll to the top now ends the hold by itself, and open-at-the-live-game
+     runs before the cover lifts, where bootHide re-pins anyway; openlive.ui.test.mjs covers that position.) */
 ];
 
 browser = await chromium.launch();

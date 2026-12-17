@@ -322,7 +322,7 @@ const pickFor = (g, i, mi, wk) => {
 /* v1.86.5 What's new opens once per player after an update. Every suite written
    before it would find it over the app, so the fixture marks it seen unless a test
    asks for it (P.whatsNew). */
-if (!P.whatsNew) { try { localStorage.setItem('ps_wn_2026_12', '1'); } catch (e) {} }
+if (!P.whatsNew) { try { localStorage.setItem('ps_wn_2026_12b', '1'); } catch (e) {} }
 const nmKey = n => String(n == null ? '' : n).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const PSX = window.PS = {
   SEASON: P.season || '2026', user: { uid: 'u_' + (P.me || 0) },
@@ -1022,6 +1022,8 @@ Object.assign(PSX, {
 /* v1.78.0 a brand new user in the older suites signs in the old way: an
    app with no league desk to ask (obWhere answers 'default'). */
 if (P.newUser && !P.mine) delete PSX.leagueMine;
+/* v1.86.6 P.joinWasNew: the membership was made on this visit (a brand new player). */
+if (P.joinWasNew != null) PSX.joinWasNew = P.joinWasNew;
 `;
 
 const srv = http.createServer(async (req, res) => {

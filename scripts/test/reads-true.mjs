@@ -298,7 +298,7 @@ export async function measure({ schedule = 'fresh', players = 27, wait = 7000, t
     setInterval(look, 50); document.addEventListener('DOMContentLoaded', look);
     try { if (!sessionStorage.getItem('__seeded')) { sessionStorage.setItem('__seeded', '1');
       localStorage.setItem('ps_pool', 'P1'); localStorage.setItem('ps_name', 'Lee'); localStorage.setItem('ps_onboarded', '1');
-      localStorage.setItem('ps_wn_2026_12', '1');   // v1.86.5 What's new already seen: a normal open
+      localStorage.setItem('ps_wn_2026_12b', '1');   // v1.86.5 What's new already seen: a normal open
       for (const [k, v] of Object.entries(loc)) v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); }
       /* A normal open: last week's Weekly Wrap already seen. The first
          open after a week ends also preloads that Wrap, once. */

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- v1.44.1 The version of THIS page. A test fails if it ever differs from sw.js. -->
-<meta name="app-version" content="v1.86.5">
+<meta name="app-version" content="v1.86.6">
 <title>Weekly NFL Pick’em</title>
 <meta name="description" content="Rank all sixteen games. Highest points wins the week.">
 
@@ -53,7 +53,7 @@
      cache miss, fetched fresh), and an old cached page keeps its own old
      one. The pair always matches. A test fails if this differs from the
      app-version above or from sw.js. -->
-<link rel="modulepreload" href="./firebase-init.js?v=1.86.5">
+<link rel="modulepreload" href="./firebase-init.js?v=1.86.6">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js" crossorigin>
@@ -3989,7 +3989,7 @@ input,textarea,button{-webkit-tap-highlight-color:transparent}
   <button class="fill-own" id="fillOwn">I'll rank them myself</button>
 </div>
 
-<script type="module" src="./firebase-init.js?v=1.86.5"></script>
+<script type="module" src="./firebase-init.js?v=1.86.6"></script>
 <script type="module">
 /* ============================================================
    CONFIG — the only block you edit in this file.
@@ -5610,6 +5610,7 @@ async function selfHeal(){
   let done=null; try{ done=sessionStorage.getItem('ps_heal'); }catch{}
   if(done===v)return;
   try{ sessionStorage.setItem('ps_heal',v); }catch{}
+  if((typeof WN!=='undefined'&&WN.open)||(typeof wrapOpenWk!=='undefined'&&wrapOpenWk!=null)){ updPending=true; return; }   // v1.86.6 not under What's new: the next background reloads (Fable 3.2)
   if(document.activeElement&&/INPUT|TEXTAREA/.test(document.activeElement.tagName)){ updPending=true; showUpdate(()=>{}); return; }
   updReloading=true; location.reload();
 }
@@ -9973,23 +9974,29 @@ async function openWrap(wk,auto){
   let W=null;
   try{ W=await buildWrap(wk); }catch(e){ if(!auto)toast('The Weekly Wrap could not load. Try again in a moment.','fail'); return; }
   if(!W){ if(!auto)toast('No Weekly Wrap for that week: there were no picks to write up.'); return; }
+  if(auto&&popBusy())return;   // v1.86.6 looked at BEFORE closeInfo, which would shut the box being read (Fable re-check 3.3)
   loadSerif();
-  closeInfo();
-  wrapOpenWk=wk; if(auto)wrapShown=true;   // v1.86.5 it really opened (not just tried)
+  closeInfo();   // v1.86.6 busy after the reads: not now, next open (not marked seen) (Fable 3.4)
   const ov=$('#wrapOv'); if(!ov)return;
-  $('#wrapEye').textContent=`Week ${wk} is in the books`;
-  $('#wrapCard').innerHTML=wrapCardHTML(W);
-  const tall=(W.rivals||[]).length>1;
-  $('#wrapCard').classList.toggle('tall',tall); $('#wrapSlot').classList.toggle('tall',tall);
+  wrapOpenWk=wk;
+  /* v1.86.6 drawn first; only a Wrap that is really ON SCREEN counts as opened. One that throws
+     while drawing is let go, so it neither blocks What's new nor the Wrap button (Fable 3.3) */
+  try{
+    $('#wrapEye').textContent=`Week ${wk} is in the books`;
+    $('#wrapCard').innerHTML=wrapCardHTML(W);
+    const tall=(W.rivals||[]).length>1;
+    $('#wrapCard').classList.toggle('tall',tall); $('#wrapSlot').classList.toggle('tall',tall);
+  }catch(e){ wrapOpenWk=null; console.warn('wrap draw failed',e); return; }
   ov.hidden=false; document.body.style.overflow='hidden';
+  if(auto)wrapShown=true;
   sizeWrap(); fitWrapHl();
   try{ document.fonts&&document.fonts.ready.then(()=>{ if(wrapOpenWk===wk)fitWrapHl(); }); }catch{}
   void ov.offsetWidth;
   requestAnimationFrame(()=>{ ov.classList.add('on'); try{ $('#wrapClose').focus({preventScroll:true}); }catch{} });
-  lsSet(wrapSeenKey(wk),'1');
 }
 function closeWrap(){
   const ov=$('#wrapOv'); if(!ov||ov.hidden)return;
+  if(wrapOpenWk!=null)lsSet(wrapSeenKey(wrapOpenWk),'1');   // v1.86.6 seen when CLOSED, like What's new: a reload while it is up brings it back (Fable re-check 3.2)
   ov.classList.remove('on'); ov.hidden=true; document.body.style.overflow=''; wrapOpenWk=null;
 }
 function sizeWrap(){
@@ -10028,16 +10035,29 @@ async function maybeAutoWrap(){
    STACKS: it does not open on a visit where the Weekly Wrap tried to open,
    while any sheet is open, or before the welcome screens are done (a brand
    new player is simply marked as having seen it). It waits for the next open. */
-const WN_KEY='ps_wn_2026_12';
+/* v1.86.6 (Fable re-check 3.1) a NEW key. v1.86.5 could mark it seen while reloading into the update
+   two seconds after it opened, or for a player signing in again. Those players now get it once.
+   The cost: anyone who did read it sees it one more time. */
+const WN_KEY='ps_wn_2026_12b';
 const WN={open:false};
-/* read as the page loads, before the app marks this phone as past the welcome screens */
-const WN_FIRST=(()=>{ try{ return !localStorage.getItem('ps_onboarded'); }catch(_){ return false; } })();
 function wnPreviews(){
   const tc=c=>TEAM(c)[2];
   /* The look: the first real card on Picks, as it is drawn right now (its own team
      colors, its own wash), copied without ids and shown smaller. */
   let look='';
-  try{ const m=document.querySelector('#slate .card .match'); if(m){ const c=m.cloneNode(true);
+  /* v1.86.6 (Lee's phone, Dec 17: "the teams new colors never came through") a card with no pick on
+     it is two white panels, so the preview showed no colors at all. The first card that HAS a
+     pick is copied; with none picked yet, the first game is drawn picked, away side, by the
+     app's own side() (the real colors and the washed other side), never a drawing of it. */
+  try{ let m=document.querySelector('#slate .card .match.lit');
+    if(!m){ const f=document.querySelector('#slate .card[data-game]'), g=f&&slate().find(x=>x.id===f.dataset.game);
+      if(g){ const t=document.createElement('div');
+        const n=parseInt(String(TEAM(g.h)[2]).slice(1),16), v=[n>>16,(n>>8)&255,n&255].join(',');   // the same wash render() gives the other side
+        const wash=`style="--w1:rgba(${v},.24);--w2:rgba(${v},0)"`;
+        t.innerHTML=`<div class="match lit">${side(g.a,'l','won',`style="background:${TEAM(g.a)[2]}"`,'Away',null,false,false)}<div class="gutter"><span>@</span></div>${side(g.h,'r','lost',wash,'Home',null,false,false)}</div>`;
+        m=t.firstElementChild; } }
+    if(!m)m=document.querySelector('#slate .card .match');
+    if(m){ const c=m.cloneNode(true);
     c.querySelectorAll('[id]').forEach(e=>e.removeAttribute('id'));
     look=`<div class="wn-look"><div class="card wn-card">${c.outerHTML}</div></div>`; } }catch(_){}
   const labs=['Picks','Grid','Standings','League'];
@@ -10054,7 +10074,7 @@ function wnPreviews(){
   return {look,bar,ranks,pool,rv,seg};
 }
 function wnHTML(){
-  const P=wnPreviews(), it=(lab,txt,pv)=>`<div class="wn-it"><small>${lab}</small>${pv?`<div class="wn-pv" aria-hidden="true">${pv}</div>`:''}<p>${txt}</p></div>`;
+  const P=wnPreviews(), it=(lab,txt,pv)=>`<div class="wn-it"><small>${lab}</small>${pv?`<div class="wn-pv" aria-hidden="true" inert>${pv}</div>`:''}<p>${txt}</p></div>`;
   let n=0; try{ n=nowPlayers().length; }catch(_){}
   return `<div class="np"><div class="ear">Version<b>${esc(String(PAGE_VER||'').replace(/^v/,''))}</b></div><div class="title"><small>Weekly NFL Pick&rsquo;em</small><b>What&rsquo;s New</b></div><div class="ear">Season<b>${esc(String((window.PS&&PS.SEASON)||'').replace(/PRE$/,''))}</b></div></div>
     <div class="rule2"></div>
@@ -10092,23 +10112,39 @@ function wnOpen(){
   card.querySelectorAll('.wn-look').forEach(w=>{ const c=w.firstElementChild; if(c)w.style.height=Math.ceil(c.offsetHeight*.7)+'px'; });
   void ov.offsetWidth;
   requestAnimationFrame(()=>{ ov.classList.add('on'); try{ $('#wnClose').focus({preventScroll:true}); }catch(_){} });
-  lsSet(WN_KEY,'1');
   return true;
 }
 function wnClose(){
   const ov=$('#wnOv'); if(!ov||ov.hidden)return;
   ov.classList.remove('on'); ov.hidden=true; document.body.style.overflow=''; WN.open=false;
+  lsSet(WN_KEY,'1');   // v1.86.6 seen when CLOSED: a reload while it is up brings it back next open (Fable 3.2)
 }
 $('#wnClose').addEventListener('click',wnClose);
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&WN.open){ e.preventDefault(); wnClose(); } });
+/* v1.86.6 BUSY: a box being typed in, or any sheet, pop-up or page over the app. A pop-up that
+   arrives after a wait (the Wrap's reads, What's new behind it) checks this at the moment it
+   would open, and if busy waits for the next open (Fable 3.4). */
+function popBusy(){
+  try{
+    const a=document.activeElement;
+    if(a&&a!==document.body&&(/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)||a.isContentEditable))return true;
+    if(document.querySelector('.sheet.on,.tk-sheet.on,.psheet.on,#scrim.on'))return true;
+    const i=$('#infoSheet'); if(i&&!i.hidden)return true;
+    if(typeof PS_STACK!=='undefined'&&PS_STACK.length)return true;
+    return false;
+  }catch(e){ return true; }
+}
 function maybeWhatsNew(){
   if(DEMO||WN.open||lsGet(WN_KEY))return false;
-  if(WN_FIRST){ lsSet(WN_KEY,'1'); return false; }        // a brand new player: the welcome screens are their what's new
+  /* v1.86.6 only a membership made on THIS visit is new: their welcome screens are their what's
+     new. Signing in again, or on a new phone, is not new (Fable 3.1). */
+  if(window.PS&&PS.joinWasNew===true){ lsSet(WN_KEY,'1'); return false; }
+  { const ob=$('#ob'); if(ob&&!ob.classList.contains('hide'))return false; }   // the welcome screens are up: next open
   if(!autoPopOK())return false;
   /* v1.86.5 (Lee, Dec 17: never saw it) only a Wrap that really OPENED counts. A tried one that
      had nothing to show (no picks that week) blocked this on every open for six days. */
   if(wrapShown||wrapOpenWk!=null)return false;                           // the Weekly Wrap had this visit; next open
-  if(document.querySelector('.sheet.on,.tk-sheet.on,.psheet.on')||!$('#infoSheet').hidden)return false;
+  if(popBusy())return false;   // v1.86.6 typing, or any sheet up, checked AFTER the wait (Fable 3.4)
   return wnOpen();
 }
 
@@ -10240,7 +10276,12 @@ function render(){
   renderBoard();renderRivalStrip();renderTZ();renderDiag();renderPayTable();renderInPlay();renderArchive();
   try{ snapSoon(); }catch(e){ console.warn('instant open save skipped',e); }
   try{ stripRender(); if(state.tab==='settings'){ plRender(); pfRender(); } noteRender(); }catch(e){}
-  try{ sbanRender(); }catch(e){}}
+  try{ sbanRender(); }catch(e){}
+  /* v1.86.6 the cards were just rebuilt: a held page needs a new anchor NOW, before the next scroll (Fable re-check 2.1) */
+  /* not while the loading cover is up: measuring then forced an early layout that showed as an
+     8px boot shift of the picks view (regress 43f). Nobody can see or scroll the page then anyway. */
+  try{ if(HOLD.y!=null&&!(HOLD.a&&HOLD.a.isConnected)){ const bt=document.getElementById('boot'); if(!bt||bt.classList.contains('hide'))holdAnchor(); } }catch(_){}
+}
 
 /* ---------- v1.50.1 OPEN AT THE LIVE GAME (Lee, Nov 14 2026) ----------
    When a game is being played, Picks and the Grid OPEN where it is,
@@ -11902,21 +11943,59 @@ const bootEl=()=>document.getElementById('boot');
    fought. The app's own positioning (open at the live game, every tab
    opens at the top) calls holdRepin(), so that is kept, not undone. */
 const HOLD_AFTER=2500;
-const HOLD={y:null,until:0};
-function holdStill(ms){ HOLD.y=Math.round(window.scrollY||0); HOLD.until=performance.now()+ms; }
-function holdRepin(){ if(HOLD.y!=null)HOLD.y=Math.round(window.scrollY||0); }
+const HOLD={y:null,until:0,hy:null,a:null,at:0};
+/* v1.86.6 (Fable's review, Dec 17) THE ANCHOR. What sits just under the header when the hold
+   starts. A browser that keeps the page steady by itself (Chrome, Android) changes the scroll
+   number ON PURPOSE when something is added above, so that this stays where it was. When it
+   did not move, that change is not a jump and is kept (holdCheck). */
+function holdAnchor(){
+  HOLD.a=null;
+  /* Only something that scrolls with the page: never the loading cover, a sheet, the header or
+     anything else pinned (fixed or sticky), and never something hidden. */
+  const pinned=e=>{ for(let n=e;n&&n!==document.body&&n!==document.documentElement;n=n.parentElement){ const ps=getComputedStyle(n).position; if(ps==='fixed'||ps==='sticky')return true; } return false; };
+  try{ const t=document.querySelector('.topbar'), y0=(t?t.getBoundingClientRect().bottom:0)+10;
+    for(let k=0;k<6;k++){
+      const e=document.elementFromPoint(Math.round(innerWidth/2),Math.round(y0+k*60));
+      if(!e||e===document.body||e===document.documentElement)continue;
+      const r=e.getBoundingClientRect(); if(!r.height||pinned(e))continue;
+      HOLD.a=e; HOLD.at=r.top; break;
+    } }catch(_){}
+}
+function holdStill(ms){ HOLD.y=Math.round(window.scrollY||0); HOLD.until=performance.now()+ms; holdAnchor(); }
+function holdRepin(){ if(HOLD.y!=null){ HOLD.y=Math.round(window.scrollY||0); holdAnchor(); } }
 function holdSettle(){ if(HOLD.y!=null)HOLD.until=performance.now()+HOLD_AFTER; }
 function holdEnd(){ HOLD.y=null; HOLD.until=0; }
 function holdCheck(){
   if(HOLD.y==null)return;
   if(performance.now()>HOLD.until){ holdEnd(); return; }
-  if(Math.abs((window.scrollY||0)-HOLD.y)>1){ try{ window.scrollTo({top:HOLD.y,left:0,behavior:'instant'}); }catch(_){ window.scrollTo(0,HOLD.y); } }
+  const y=window.scrollY||0;
+  if(Math.abs(y-HOLD.y)<=1)return;
+  /* v1.86.6 the browser kept what is under the player's eyes still while something was added
+     above it: that is the page staying put, so keep it (Fable 1.3) */
+  if(HOLD.a&&HOLD.a.isConnected){ const r=HOLD.a.getBoundingClientRect(); if(r.height&&Math.abs(r.top-HOLD.at)<=1){ HOLD.y=Math.round(y); return; } }
+  /* v1.86.6 toward the top is never the jump (that slid the page DOWN). It is the iPhone's
+     clock tap or a screen reader: let it go (Fable 1.2) */
+  if(y<HOLD.y&&y>=0){ holdEnd(); return; }
+  try{ window.scrollTo({top:HOLD.y,left:0,behavior:'instant'}); }catch(_){ window.scrollTo(0,HOLD.y); }
+  requestAnimationFrame(()=>{ if(HOLD.y!=null&&!(HOLD.a&&HOLD.a.isConnected))holdAnchor(); });
 }
-['pointerdown','touchstart','wheel','keydown'].forEach(t=>addEventListener(t,holdEnd,{capture:true,passive:true}));
+/* v1.86.6 touchmove too: a finger already down when the app comes back must scroll (Fable 1.2) */
+['pointerdown','touchstart','touchmove','wheel','keydown'].forEach(t=>addEventListener(t,holdEnd,{capture:true,passive:true}));
 addEventListener('scroll',holdCheck,{passive:true});
 try{ if(window.visualViewport)visualViewport.addEventListener('scroll',holdCheck,{passive:true}); }catch(_){}
-document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible')holdStill(HOLD_AFTER*2); else holdEnd(); });
-addEventListener('pageshow',e=>{ if(e.persisted)holdStill(HOLD_AFTER*2); });
+/* v1.86.6 ON A RETURN, PIN WHERE THE PLAYER LEFT IT, not wherever the page is by then: it can
+   move while the app is away (Fable 1.1). Saved on hide, put back and held on return. */
+function holdReturn(){
+  const hy=HOLD.hy; HOLD.hy=null;
+  holdStill(HOLD_AFTER*2);
+  if(hy==null)return;
+  HOLD.y=hy;
+  if(Math.abs((window.scrollY||0)-hy)>1){ try{ window.scrollTo({top:hy,left:0,behavior:'instant'}); }catch(_){ window.scrollTo(0,hy); } }
+  holdAnchor();
+}
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible')holdReturn(); else { HOLD.hy=Math.round(window.scrollY||0); holdEnd(); } });
+addEventListener('pagehide',()=>{ HOLD.hy=Math.round(window.scrollY||0); });
+addEventListener('pageshow',e=>{ if(e.persisted)holdReturn(); });
 holdStill(20000);   // from the first paint; the fresh load shortens it (bootHide)
 function bootHide(){ clearTimeout(bootStageTimer); clearInterval(bootTick);
   try{ holdRepin(); }catch(_){}   // v1.86.5 where the cover lifts is where it stays
@@ -11930,7 +12009,9 @@ function bootHide(){ clearTimeout(bootStageTimer); clearInterval(bootTick);
      PREVIOUS launch: render() runs before this point, so without it the
      numbers a player would screenshot are always one load out of date. */
   try{ renderDiag(); }catch(_){}
-  const b=bootEl(); if(b)b.classList.add('hide'); }
+  const b=bootEl(); if(b)b.classList.add('hide');
+  try{ holdRepin(); }catch(_){}   // v1.86.6 again with the cover gone, so the anchor is the page, not the cover
+}
 /* Put the cover BACK. Used when the wizard finishes and startApp() still
    has work to do: without it the player is dropped onto the app's static
    markup — no week strip, no games — while the load runs underneath, which
