@@ -317,7 +317,8 @@ if (want(8)) {
   ok('Done leaves a heads-up note on Standings naming both', /each get a heads up: "Lee is hunting you."/.test(note) && /Dad|Monse|Coach K|Uncle Ray|Sam/.test(note), note);
   ok('the button now reads Rivals', (await page.textContent('#rvBtn')).trim() === 'Rivals');
   await tab(page, 'picks'); await page.waitForTimeout(200); await tab(page, 'standings'); await page.waitForTimeout(200);
-  ok('the note is gone once you leave Standings', (await page.textContent('#rvStrip')).trim() === '');
+  /* v1.86.5 the rivals bar lives in this strip now, so "gone" means the note, not the strip */
+  ok('the note is gone once you leave Standings', await page.evaluate(() => !document.querySelector('#rvStrip .rvnote') && !/heads up/.test(document.getElementById('rvStrip').textContent)));
   /* tap a rival's row: the card, then Remove */
   await page.click('#board [data-pu="u_1"]'); await page.waitForTimeout(300);
   await page.click('[data-rvgo="rm"]'); await page.waitForTimeout(300);
@@ -354,21 +355,23 @@ if (want(9)) {
 }
 
 /* =================================================================== */
-console.log('\n10. The rivals line on Picks');
+console.log('\n10. The rivals line (on Standings since v1.86.5, Fable\'s B3)');
 if (want(10)) {
   const { ctx, page, errors } = await open({ startISO: sunLive(), weeks: 1, gamesPerWeek: 12, playerCount: 6, rivals: { u_0: ['u_1', 'u_2'] } });
-  const line = await page.evaluate(() => { const b = document.querySelector('#slate .rvlivebar'); return b ? b.textContent.replace(/\s+/g, ' ').trim() : null; });
-  ok('a line above the cards while the week is being played', !!line && /Your rivals · live/.test(line), line || '');
+  ok('v1.86.5 Picks carries no rivals line', await page.evaluate(() => !document.querySelector('#slate .rvlivebar')));
   await tab(page, 'standings'); await page.waitForTimeout(300);
+  const line = await page.evaluate(() => { const b = document.querySelector('#rvStrip .rvlivebar'); return b ? b.textContent.replace(/\s+/g, ' ').trim() : null; });
+  ok('a line above the cards while the week is being played', !!line && /Your rivals · live/.test(line), line || '');
+  ok('v1.86.5 it sits at the top of Standings, under This week and Season, above the table', await page.evaluate(() => { const b = document.querySelector('#rvStrip .rvlivebar'), t = document.getElementById('standTabs'), bd = document.getElementById('board');
+    return !!b && b.getBoundingClientRect().top >= t.getBoundingClientRect().bottom - 1 && b.getBoundingClientRect().bottom <= bd.getBoundingClientRect().top + 1; }));
   if (await page.$('[data-stand="week"]')) await page.click('[data-stand="week"]');
   await page.waitForTimeout(300);
   const pts = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#board .row')].map(r => [r.dataset.pu || 'ME', +r.querySelector('.pts b').textContent])));
   const nm = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#board .row[data-pu]')].map(r => [r.dataset.pu, r.querySelector('.nrow b').textContent])));
   const expect = ['u_1', 'u_2'].map(u => { const d = pts.ME - pts[u]; return d > 0 ? `Beating ${nm[u]} by ${d}` : d < 0 ? `Behind ${nm[u]} by ${-d}` : `Tied with ${nm[u]}`; });
   ok('its numbers are the This week table\'s own differences', expect.every(e => line.includes(e)), `${line} :: ${expect.join(' | ')}`);
-  await tab(page, 'picks'); await page.waitForTimeout(200);
-  ok('one bar for both rivals, one tap', await page.evaluate(() => document.querySelectorAll('#slate .rvlivebar').length === 1 && document.querySelector('#slate .rvlivebar').tagName === 'BUTTON'));
-  await page.click('#slate .rvlivebar'); await page.waitForTimeout(300);
+  ok('one bar for both rivals, one tap', await page.evaluate(() => document.querySelectorAll('.rvlivebar').length === 1 && document.querySelector('#rvStrip .rvlivebar').tagName === 'BUTTON'));
+  await page.click('#rvStrip .rvlivebar'); await page.waitForTimeout(300);
   ok('tapping it opens the first rival\'s card', (await page.textContent('#infoTitle')) === `You vs ${nm.u_1}`, await page.textContent('#infoTitle'));
   const dots = await page.evaluate(() => [...document.querySelectorAll('#infoSheet [data-rvsw]')].map(b => [b.dataset.rvsw, b.getAttribute('aria-selected'), b.textContent.trim()]));
   ok('two dots, not tabs, this one lit', JSON.stringify(dots) === '[["u_1","true",""],["u_2","false",""]]', JSON.stringify(dots));
@@ -382,8 +385,10 @@ if (want(10)) {
   await page.click('#infoSheet [data-rvsw="u_1"]'); await page.waitForTimeout(300);
   ok('a tap on the other dot goes back', (await page.textContent('#infoTitle')) === `You vs ${nm.u_1}`);
   const B = await open({ startISO: new Date(Date.now() + 2 * D).toISOString(), weeks: 1, gamesPerWeek: 6, playerCount: 4, rivals: { u_0: ['u_1'] } });
+  await tab(B.page, 'standings'); await B.page.waitForTimeout(300);
   ok('no line before the week has kicked off', await B.page.evaluate(() => !document.querySelector('.rvlivebar')));
   const C = await open({ startISO: sunLive(), weeks: 1, gamesPerWeek: 6, playerCount: 4 });
+  await tab(C.page, 'standings'); await C.page.waitForTimeout(300);
   ok('no line without a rival', await C.page.evaluate(() => !document.querySelector('.rvlivebar')));
   ok('no page errors', [errors, B.errors, C.errors].every(e => !e.length));
   await B.ctx.close(); await C.ctx.close(); await ctx.close();

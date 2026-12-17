@@ -111,7 +111,8 @@ console.log('\n1. Launch with games live: Picks opens at the first live game');
   ok('it never moves after the cover lifts (no slide)', ys.length === 1, JSON.stringify(ys));
   ok('no page errors', errs.length === 0, errs.join(' | '));
   console.log('\n2. A re-render never moves anybody');
-  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  /* v1.86.5 the player scrolls (a wheel): a script scroll this soon after opening is held (holdstill.ui.test.mjs) */
+  await page.mouse.move(195, 500); await page.mouse.wheel(0, -6000); await page.waitForTimeout(700);
   await page.evaluate(() => window.__pushWeek());
   await page.waitForTimeout(200);
   ok('player scrolled to the top, a re-render leaves them there', await page.evaluate(() => Math.round(scrollY)) === 0);

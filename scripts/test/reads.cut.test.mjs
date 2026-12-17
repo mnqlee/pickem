@@ -51,8 +51,14 @@ async function both(opt) {
    v1.75.1 read "Jets combined 46". Wording only, so it is evened out
    before the screens are compared. */
 const tbW = t => String(t || '').replace(/ · (\d+) points$/gm, ' combined $1');
-const sameScreens = (a, b) => a.screens && b.screens && ['picks', 'grid', 'standings', 'grid8'].every(k => tbW(a.screens[k]) === tbW(b.screens[k]));
-const diffScreens = (a, b) => ['picks', 'grid', 'standings', 'grid8'].filter(k => tbW(a.screens[k]) !== tbW(b.screens[k])).join(',');
+/* v1.86.5 / v1.91.8 THE TOP OF PICKS WAS REDESIGNED ON PURPOSE (Lee, Dec 16 2026; Fable's
+   B3): the ranks bar, the league row and the rivals line (now on Standings). What this
+   suite guards is the data on the screens, so Picks is compared from its first day
+   heading down: the games themselves. The ranks bar has its own suites. */
+const fromDay = t => { const s = String(t || ''); const i = s.search(/^(MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)\b/m); return i < 0 ? s : s.slice(i); };
+const norm = (k, t) => tbW(k === 'picks' ? fromDay(t) : t);
+const sameScreens = (a, b) => a.screens && b.screens && ['picks', 'grid', 'standings', 'grid8'].every(k => norm(k, a.screens[k]) === norm(k, b.screens[k]));
+const diffScreens = (a, b) => ['picks', 'grid', 'standings', 'grid8'].filter(k => norm(k, a.screens[k]) !== norm(k, b.screens[k])).join(',');
 
 async function suite(files = {}, secs = null) {
   const S = n => !secs || secs.includes(n);

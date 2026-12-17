@@ -80,7 +80,9 @@ ok(`games are on screen almost at once (${t}ms, the reads take ${SLOW}ms)`, t !=
 ok('the loading cover is gone', await page.evaluate(() => document.getElementById('boot').classList.contains('hide')));
 ok('a quiet "Updating" state is showing', await page.evaluate(() => document.body.classList.contains('snap-refreshing')));
 ok('the welcome screens are not shown', await page.evaluate(() => document.getElementById('ob').classList.contains('hide')));
-ok('scrolling works during the refresh', await page.evaluate(() => { scrollTo(0, 400); return Math.round(scrollY) > 300; }));
+/* v1.86.5 a real scroll (a wheel), not a script: the app holds still against scrolls nobody made (holdstill.ui.test.mjs) */
+await page.mouse.move(195, 500); await page.mouse.wheel(0, 400); await page.waitForTimeout(600);
+ok('scrolling works during the refresh', await page.evaluate(() => Math.round(scrollY) > 300), await page.evaluate(() => scrollY));
 await page.waitForFunction(() => !document.body.classList.contains('snap-refreshing'), null, { timeout: 15000 });
 ok('"Updating" clears when the fresh load lands', true);
 ok('it did not jump back to the top after the refresh', await page.evaluate(() => Math.round(scrollY) > 300), await page.evaluate(() => scrollY));

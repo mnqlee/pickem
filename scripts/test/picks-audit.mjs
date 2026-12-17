@@ -158,20 +158,17 @@ const CHECKS = [
          // the old form computed the same number by a longer road
          lacks('ptsLbl(w?pts:1)')],
 
-  ['W1 sub-line', "the narrow side's figure sits under its own sliver",
-   /* v1.41.0: the count line is gone; the figure keeps a line under the
-      bar only on the cards that need one. That line is an invisible copy
-      of the bar, so the colour square is centred under its own sliver
-      and the words hang off its inner side. */
-   () => has('return `<div class="cbar cons-key"><div class="cseg l" style="width:${c.pa}%">${',
-             '.cbar.cons-key{height:11px;margin-top:4px}',
-             '.cons-key .pchip{position:absolute;left:50%;top:1px;transform:translateX(-50%)}',
-             '.cons-key .cseg.r b{right:calc(50% + 10px)}',
-             '.cons-key .cseg.l b{left:calc(50% + 10px)}',
-             '    <div class="cbar">${seg(c.pa,g.a,\'l\')}${seg(c.ph,g.h,\'r\')}</div>\n    ${note}') &&
-         has('.pchip{width:9px;height:9px', 'box-shadow:inset 0 0 0 1px rgba(20,22,26,.30)') &&
-         // W2 tinted the words, which measured 3.51:1 on the Chargers
-         lacks('.psmall{color:', 'style="color:${TEAM(')],
+  /* v1.86.5 (Lee and Fable, Dec 16 2026, docs/mockups-poolbar/POOLBAR-FINAL-C.md):
+     the line under the bar is gone. A side under 22% is an outlined chip in the
+     bar row, on its own side, naming its team; 0% is nothing; the big side
+     fills the rest. */
+  ['W1 sub-line', "the narrow side is a chip on its own side (version C)",
+   () => has("const seg=(pct,code,side)=>pct===0?'':pct<22?",
+             '`<span class="cchip ${side}" style="--tc:${TEAM(code)[2]}"><i></i>${code} ${pct}%</span>`',
+             '.cbar.chipped .cseg{flex:1 1 0;width:auto!important;border-radius:5px}',
+             "${seg(c.pa,g.a,'l')}${seg(c.ph,g.h,'r')}</div>") &&
+         has('border-radius:8px;border:1.5px solid var(--tc);background:var(--paper);color:var(--ink);') &&
+         lacks('cons-key', '.pchip{', '.psmall{color:', 'style="color:${TEAM(')],
 
   ['true colour', 'a locked card is not desaturated wholesale',
    () => lacks('.card.locked .match{filter:saturate')],
@@ -194,16 +191,16 @@ const CHECKS = [
   ['pool block', 'no count line, and a fixed head row so every block is one shape',
    () => has('.cons-head{display:flex;align-items:center;justify-content:space-between;gap:8px;',
              'margin-bottom:4px;height:10px}',
-             "const small=c.pa>0&&c.pa<22 ? [g.a,c.pa] : c.ph>0&&c.ph<22 ? [g.h,c.ph] : null") &&
+             "const chipped=(c.pa>0&&c.pa<22)||(c.ph>0&&c.ph<22);") &&
          lacks('cons-sub', 'class="pcount"', '.pcount{')],
 
-  ['tight final', 'the finished card at 172px: head 20, pool 48, result 32',
+  ['tight final', 'the finished card at 159px: head 20, pool 39, result 28 (v1.86.5)',
    () => has('.meta.fmeta{justify-content:center;padding-top:4px;padding-bottom:4px;color:#3A3935}',
              '.meta .fin b{font-weight:800;letter-spacing:.09em;text-transform:uppercase;\n  color:#2A2927}',
-             '.cons{background:var(--paper-2);border-top:1px solid var(--rule);padding:6px 11px 7px}',
-             '.cbar{display:flex;height:20px;gap:3px;background:transparent}',
-             '.resbar{cursor:default;border-top:1px solid var(--rule);height:32px}',
-             '.resbar .sb-word{height:21px;border-radius:11px;font-size:10px}')],
+             '.cons{background:var(--paper-2);border-top:1px solid var(--rule);padding:3px 11px 5px}',
+             '.cbar{display:flex;height:16px;gap:4px;background:transparent}',
+             '.resbar{cursor:default;border-top:1px solid var(--rule);height:28px}',
+             '.resbar .sb-word{height:19px;border-radius:10px;font-size:10px}')],
 
   ['centred caps', 'the red tag and the bar labels are centred on the capitals',
    () => has('@supports (text-box:trim-both cap alphabetic){',

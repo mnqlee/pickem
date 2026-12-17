@@ -139,10 +139,11 @@ const MUTATIONS = [
   /* v1.41.0 replaced this one: the sub-line it guarded is gone on
      purpose, so the mistake to catch now is the count coming back. */
   [3, 'cards: bring the pick-count line back under the bar',
-   `    <div class="cbar">\${seg(c.pa,g.a,'l')}\${seg(c.ph,g.h,'r')}</div>
-    \${note}`,
-   `    <div class="cbar">\${seg(c.pa,g.a,'l')}\${seg(c.ph,g.h,'r')}</div>
-    \${note}<div class="cons-sub mono"><span class="pcount">\${c.n} picks</span></div>`,
+   `\${seg(c.pa,g.a,'l')}\${seg(c.ph,g.h,'r')}</div>
+  </div>\`;`,
+   `\${seg(c.pa,g.a,'l')}\${seg(c.ph,g.h,'r')}</div>
+    <div class="cons-sub mono"><span class="pcount">\${c.n} picks</span></div>
+  </div>\`;`,
    ['no card carries the old pick-count line']],
 
   [3, "cards: stop capturing ESPN's clock string",
@@ -289,10 +290,11 @@ const MUTATIONS = [
      sliver. Pinning it to the left always is the behaviour that shipped
      before, and on an 8%-on-the-right split it puts the figure as far
      from the segment it describes as the card allows. */
-  [31, 'cards: put the narrow-side figure at the left, whichever side it is',
-   "    const right=small[0]===g.h;",
-   "    const right=false;",
-   ["the narrow side's figure sits on its own side of the split"]],
+  /* v1.86.5 the figure is now the chip; the same mistake is a chip that always says left */
+  [31, 'cards: put the narrow-side chip at the left, whichever side it is',
+   '<span class="cchip \${side}" style=',
+   '<span class="cchip l" style=',
+   ["the narrow side's chip sits on its own side of the split"]],
 
   [14, 'cards: put the invented word "Live" back in front of the clock',
    '          ? \u0060<span class="cd live lefted">${esc(lc)}</span>\u0060',
@@ -800,18 +802,19 @@ const MUTATIONS = [
    ['the red tag and the bar labels are trimmed to their capitals']],
 
   [69, 'cards: put the result bar back to 44px',
-   `.resbar{cursor:default;border-top:1px solid var(--rule);height:32px}`,
+   `.resbar{cursor:default;border-top:1px solid var(--rule);height:28px}`,
    `.resbar{cursor:default;border-top:1px solid var(--rule)}`,
-   ['a finished card is 172px: head 20, pool 48, result 32']],
+   ['a finished card is 159px: head 20, pool 39, result 28']],
 
-  [71, 'cards: pin the colour square to the outer edge instead of centring it on its sliver',
-   `.cons-key .pchip{position:absolute;left:50%;top:1px;transform:translateX(-50%)}`,
-   `.cons-key .pchip{position:absolute;right:0;top:1px}`,
-   ['the colour square is centred under the sliver it stands for']],
+  /* v1.86.5 the colour square under the bar became the chip in the bar row */
+  [71, 'cards: draw the smaller side first, so a chip lands on the wrong team\'s side',
+   `\${seg(c.pa,g.a,'l')}\${seg(c.ph,g.h,'r')}</div>`,
+   `\${c.pa<c.ph?seg(c.pa,g.a,'l')+seg(c.ph,g.h,'r'):seg(c.ph,g.h,'r')+seg(c.pa,g.a,'l')}</div>`,
+   ["the narrow side's chip sits on its own side of the split"]],
 
   [70, 'cards: shrink every stake bar with the result bar, tap target and all',
-   `.resbar{cursor:default;border-top:1px solid var(--rule);height:32px}`,
-   `.resbar,.stakebar{cursor:default;border-top:1px solid var(--rule);height:32px}`,
+   `.resbar{cursor:default;border-top:1px solid var(--rule);height:28px}`,
+   `.resbar,.stakebar{cursor:default;border-top:1px solid var(--rule);height:28px}`,
    ['the stake bar is still a 44px tap target']],
 
   [66, 'layout: stop reserving the week strip height, so the picks view jumps',

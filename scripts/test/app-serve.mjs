@@ -306,6 +306,10 @@ const unstakedGame = i => (P.unstaked || 0) > 0 && i < P.unstaked;
 const revWeight = (i, mi, wk) => unstakedGame(i) ? 0
   : P.promo ? ((i*7+mi*13+wk)%16)+1 : (i+mi)%16+1;
 const pickFor = (g, i, mi, wk) => {
+  /* v1.86.5 P.splits[i]: exactly that many members pick the AWAY side of game i
+     (the rest pick home), so a 100-player pool gives exact percentages: 0, 1, 21,
+     22 ... for the pool bar's chip rule. Games with no entry fall through. */
+  if (P.splits && P.splits[i] != null) return mi < P.splits[i] ? g.away : g.home;
   if (P.lopsided) {
     if (i % 3 === 0) return mi === 0 ? g.away : g.home;
     if (i % 3 === 1) return mi === 0 ? g.home : g.away;
@@ -315,6 +319,10 @@ const pickFor = (g, i, mi, wk) => {
     : ((i+mi)%2 ? g.home : g.away);
 };
 
+/* v1.86.5 What's new opens once per player after an update. Every suite written
+   before it would find it over the app, so the fixture marks it seen unless a test
+   asks for it (P.whatsNew). */
+if (!P.whatsNew) { try { localStorage.setItem('ps_wn_2026_12', '1'); } catch (e) {} }
 const nmKey = n => String(n == null ? '' : n).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const PSX = window.PS = {
   SEASON: P.season || '2026', user: { uid: 'u_' + (P.me || 0) },

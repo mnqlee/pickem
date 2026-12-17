@@ -50,7 +50,8 @@ const look = page => page.evaluate(() => {
   const vis = e => !!e && e.getBoundingClientRect().height > 0 && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none';
   const cover = [...document.querySelectorAll('#boot,.boot,#loading')].some(vis);
   const tk = q('#tkOpt'), st = q('#lgStrip');
-  return { strip: st && vis(st) ? st.innerText.replace(/\s+/g, ' ').trim() : '', tab: (q('.tab[aria-selected="true"]') || {}).dataset?.tab || '',
+  /* v1.86.5 the player count left the strip's text (Fable's B3); it is still in its spoken label, read here with the text */
+  return { strip: st && vis(st) ? (st.innerText + ' | ' + (st.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim() : '', tab: (q('.tab[aria-selected="true"]') || {}).dataset?.tab || '',
     sub: (q('#settingsBox') || {}).dataset?.sub || '', cover,
     tk: tk && vis(tk) ? { h: Math.round(tk.querySelector('.gk') ? tk.querySelector('.gk').getBoundingClientRect().height : 0),
       /* v1.80.0 the commissioner pass: the week is in the lock line, and

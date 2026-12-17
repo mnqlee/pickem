@@ -286,6 +286,51 @@ async function checks(appFile, only) {
         ev('pointerdown', 41, x2, false); const b2 = document.body.dataset.tab; ev('pointerup', 41, x2, false); return [a, b2]; }, [s.cx(3), s.cx(2), s.cy]);
       await page.waitForTimeout(300);
       ok('H', 'going to the background ends a press that is still down', J(bg) === J(['settings', 'standings']), J(bg));
+      /* v1.86.5 (Lee's phone, Dec 16) the lift never reaches the bar: the glass must still settle.
+         Each case: a finger goes down on a new tab (it switches at once), the bar's own lift never
+         comes, then one backstop fires. Held = the glass is up; settled = the glass is gone. */
+      const lensOp = () => page.evaluate(() => +document.getElementById('glens').style.opacity || 0);
+      const held = async () => (await lensOp()) > .5;   // the glass stays up only while a press is held
+      const down = (id, i) => page.evaluate(([id, x, y]) => { document.getElementById('gbar').dispatchEvent(new PointerEvent('pointerdown', { pointerId: id, clientX: x, clientY: y, bubbles: true, isPrimary: true, pointerType: 'touch' })); return document.body.dataset.tab; }, [id, s.cx(i), s.cy]);
+      const settle = async (label) => { await page.waitForTimeout(450); const h = await held(), o = await lensOp(); return [label, h, o < .02]; };
+      // 1. the screen reports no finger touching it
+      let tb = await down(50, 1);
+      await page.waitForTimeout(150);
+      const stillHeld = await held();
+      ok('H', 'a finger held still for a moment is still held (no backstop ends it early)', tb === 'grid' && stillHeld === true, String([tb, stillHeld]));
+      await page.evaluate(() => document.dispatchEvent(new TouchEvent('touchend', { touches: [new Touch({ identifier: 9, target: document.body, clientX: 10, clientY: 10 })], bubbles: true })));
+      await page.waitForTimeout(200);
+      const other = await held();
+      ok('H', 'another finger lifting elsewhere, with this one still down, does not end the press', other === true, String(other));
+      await page.evaluate(() => document.dispatchEvent(new TouchEvent('touchend', { touches: [], bubbles: true })));
+      let st = await settle('touchend');
+      ok('H', 'a lost lift ends when the screen says no finger is touching', st[1] === false && st[2], J(st));
+      // 2. the bar loses hold of the finger
+      tb = await down(51, 2);
+      await page.evaluate(() => document.getElementById('gbar').dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 51, bubbles: true, pointerType: 'touch' })));
+      st = await settle('lostcapture');
+      ok('H', 'a lost lift ends when the bar loses hold of the finger', tb === 'standings' && st[1] === false && st[2], J([tb, st]));
+      // 3. the lift lands somewhere else on the page
+      tb = await down(52, 1);
+      await page.evaluate(() => document.querySelector('main, #app, body').dispatchEvent(new PointerEvent('pointerup', { pointerId: 52, bubbles: true, pointerType: 'touch' })));
+      st = await settle('pointerup elsewhere');
+      ok('H', 'a lift that lands off the bar still ends the press', tb === 'grid' && st[1] === false && st[2], J([tb, st]));
+      // 4. nothing at all comes: the last backstop
+      tb = await down(53, 2);
+      await page.waitForTimeout(700);
+      const mid = await held();
+      await page.waitForTimeout(1000);
+      st = await settle('watchdog');
+      ok('H', 'with no signal at all, a tap that already switched settles on its own (held at 0.7 s, gone by 2 s)', tb === 'standings' && mid === true && st[1] === false && st[2], J([tb, mid, st]));
+      // 5. a slide whose "no finger" signal arrives just BEFORE its lift still lands where it lifts
+      const sl = await page.evaluate(([x0, x3, y]) => new Promise(res => { const b = document.getElementById('gbar'), ev = (t, x) => b.dispatchEvent(new PointerEvent(t, { pointerId: 54, clientX: x, clientY: y, bubbles: true, isPrimary: true, pointerType: 'touch' }));
+        ev('pointerdown', x0); for (let k = 1; k <= 6; k++) ev('pointermove', x0 + (x3 - x0) * k / 6);
+        document.dispatchEvent(new TouchEvent('touchend', { touches: [], bubbles: true }));
+        setTimeout(() => { ev('pointerup', x3); setTimeout(() => res(document.body.dataset.tab), 300); }, 20); }), [s.cx(0), s.cx(3), s.cy]);
+      ok('H', 'a slide whose touch-end arrives just before its lift still lands on League', sl === 'settings', sl);
+      // 6. and the bar works normally after all of it
+      await s.touch('touchStart', s.cx(1)); await page.waitForTimeout(40); await s.touch('touchEnd', s.cx(1)); await page.waitForTimeout(400);
+      ok('H', 'a real tap after the backstops works and the glass settles', (await s.view()) === 'grid' && (await s.active()) === 'grid' && (await held()) === false && (await lensOp()) < .02, String([await s.view(), await held(), await lensOp()]));
       ok('H', 'no errors', s.errors.length === 0, s.errors[0]);
       await s.ctx.close();
       // (B2) the rivals intro: a press on Standings that slides on to League does not spend it
@@ -326,6 +371,13 @@ const BREAKS = [
   ['M15 v1.86.4 a second finger is not ignored (B7)', "if(press){ if(e.isPrimary===false) return; release(null,true); }", "if(press){ release(null,true); }", 'H'],
   ['M19 v1.86.4 a press that lost its lift locks the bar', "if(press){ if(e.isPrimary===false) return; release(null,true); }", "if(press){ return; }", 'H'],
   ['M20 v1.86.4 a press outlives the app going to the background', "  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='hidden'&&press) release(null,true); });\n", "", 'H'],
+  ['M21 v1.86.5 a lift off the bar is not seen', "  addEventListener('pointerup',e=>{ if(press&&e.pointerId===press.id) release(e,false); },true);\n", "", 'H'],
+  ['M22 v1.86.5 losing hold of the finger is not seen', "  bar.addEventListener('lostpointercapture',", "  bar.addEventListener('lostpointercapture_off',", 'H'],
+  ['M23 v1.86.5 "no finger touching" is not seen', "  addEventListener('touchend',noTouch,{capture:true,passive:true});\n", "", 'H'],
+  ['M24 v1.86.5 no last backstop', "  setInterval(()=>{ if(press&&press.early&&!press.moved&&performance.now()-press.t>1200) lostLift(); },250);\n", "", 'H'],
+  ['M25 v1.86.5 "no finger" ends a slide before its lift lands', "setTimeout(()=>{ if(press===p0) lostLift(); },60);", "lostLift();", 'H'],
+  ['M26 v1.86.5 the last backstop ends a finger held still too soon', "performance.now()-press.t>1200", "performance.now()-press.t>100", 'H'],
+  ['M27 v1.86.5 "no finger" fires while a finger is still down', "if(!press||(e.touches&&e.touches.length)) return;", "if(!press) return;", 'H'],
   ['M16 v1.86.4 one-time screens run mid-press (B2)', "  if(GB_HOLD){ GB_RV=true; return; }\n", "", 'H'],
   ['M18 v1.86.4 the owed intro opens before the tap click lands', "    if(owed&&!cancel)setTimeout(()=>{ if(!press&&typeof state!=='undefined'&&state.tab==='standings'){ try{ maybeRivalIntro(); }catch(_){} } },400); };", "    if(owed&&!cancel&&state.tab==='standings'){ try{ maybeRivalIntro(); }catch(_){} } };", 'H'],
   ['M17 v1.86.4 a slide back to the same tab runs it again (B6)', "    if(p.moved&&typeof state!=='undefined'&&state.tab===KEYS[t]){ cur=t; moveTo(t,60); afterHold(held); return; }\n", "", 'H'],

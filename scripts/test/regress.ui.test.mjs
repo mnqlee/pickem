@@ -4626,8 +4626,9 @@ console.log('\n53. A live card must say where the game is, and a final one who w
     .filter(c => c.querySelector('.resbar') && c.querySelector('.cons'))
     .map(c => { const h = e => Math.round(e.getBoundingClientRect().height);
       return [h(c), h(c.querySelector('.meta')), h(c.querySelector('.cons')), h(c.querySelector('.resbar'))].join('/'); }));
-  ok('a finished card is 172px: head 20, pool 48, result 32',
-     tight.length > 1 && tight.every(x => x === '172/20/48/32'), JSON.stringify([...new Set(tight)]));
+  /* v1.86.5 (pool bar C, Lee and Fable Dec 16 2026): pool 48 to 39, result 32 to 28. */
+  ok('a finished card is 159px: head 20, pool 39, result 28',
+     tight.length > 1 && tight.every(x => x === '159/20/39/28'), JSON.stringify([...new Set(tight)]));
   /* VACUOUS UNTIL NOW, and worth recording. This filtered the cards
      holding an unlabelled segment and asserted every one of them showed
      a percentage below — but the default generator splits every game
@@ -4640,16 +4641,17 @@ console.log('\n53. A live card must say where the game is, and a final one who w
   const LOP = await open({ startISO: past, weeks: 2, gamesPerWeek: 16,
                            playerCount: 13, lopsided: true });
   await LOP.page.waitForTimeout(800);
+  /* v1.86.5 the narrow side is a chip in the bar row (.cchip), not a line under it. */
   const nar = await LOP.page.evaluate(() =>
     [...document.querySelectorAll('.card')]
-      .filter(c => [...c.querySelectorAll('.cbar:not(.cons-key) .cseg')].some(sg => !sg.textContent.trim()))
-      .map(c => (c.querySelector('.cons-key b') || {}).textContent || ''));
+      .filter(c => c.querySelector('.cbar .cchip'))
+      .map(c => c.querySelector('.cbar .cchip').textContent.trim()));
   ok('the fixture really does produce narrow segments', nar.length > 0, String(nar.length));
   /* It used to share the count line under the bar. The count is gone;
      the figure keeps a line under the bar of its own, only on the cards
      that need one. The W1 case further down grades which end it sits. */
-  ok('and a segment too narrow to label still shows its percentage under the bar',
-     nar.length > 0 && nar.every(t => /%/.test(t)), JSON.stringify(nar.slice(0, 4)));
+  ok('and a side too narrow to label itself still shows its team and percentage, as a chip',
+     nar.length > 0 && nar.every(t => /^[A-Z]{2,3} \d+%$/.test(t)), JSON.stringify(nar.slice(0, 4)));
   /* THE RED TAG IS TALLER THAN THE LABEL, which is why the head row has
      a fixed height: without it a card whose pool got it wrong grew a
      couple of pixels and the slate stopped lining up. This fixture has
@@ -4662,8 +4664,8 @@ console.log('\n53. A live card must say where the game is, and a final one who w
   const lop = await LOP.page.evaluate(() => {
     /* Cards WITHOUT a narrow figure: a lopsided card is meant to be one
        line taller, and that is graded separately just below. */
-    const cons = [...document.querySelectorAll('.card .cons')].filter(c => !c.querySelector('.cons-key'));
-    const noted = [...document.querySelectorAll('.card .cons')].filter(c => c.querySelector('.cons-key'));
+    const cons = [...document.querySelectorAll('.card .cons')].filter(c => !c.querySelector('.cchip'));
+    const noted = [...document.querySelectorAll('.card .cons')].filter(c => c.querySelector('.cchip'));
     const tag = document.querySelector('.card .upset'), lab = document.querySelector('.card .cseg span');
     /* Within each shape (with a narrow figure, and without), a card with
        the red tag and a card without it must measure the same. */
@@ -4679,11 +4681,11 @@ console.log('\n53. A live card must say where the game is, and a final one who w
   ok('a pool block with the red tag is the same height as one without',
      lop.upsets > 0 && lop.mixedGroups > 0 && lop.heights.length === 1
        && lop.notedHeights.length === 1, JSON.stringify(lop));
-  /* THE COST OF NEVER LOSING THE NUMBER, pinned so it cannot creep: a
-     lopsided card is exactly one 15px line taller than the rest. */
-  ok('and a lopsided card is exactly one short line taller, no more',
+  /* v1.86.5 THE EXTRA LINE IS GONE: the chip sits in the bar row, so a
+     lopsided card is exactly as tall as the rest (it was 15px taller). */
+  ok('and a lopsided card is exactly as tall as the rest',
      lop.notedHeights.length === 1 && lop.heights.length === 1
-       && lop.notedHeights[0] - lop.heights[0] === 15, JSON.stringify(lop));
+       && lop.notedHeights[0] === lop.heights[0], JSON.stringify(lop));
   /* Centred on the capitals, which is what Lee measured as off: capitals
      have no descenders, so an untrimmed box leaves more room under the
      words than over them, by an amount that depends on the typeface. */
@@ -4908,7 +4910,8 @@ console.log('\n53c. A final card reports the result as a WIN / LOSS pill (W3)');
      circleH !== null && decided.every(b => b.wordH < circleH),
      JSON.stringify([circleH, ...new Set(decided.map(b => b.wordH))]));
   ok('with its slanted box clear of the bar above and below',
-     fit.length > 0 && fit.every(f => f.top >= 2 && f.bottom >= 2),
+     /* v1.86.5 the 28px row and 19px pill (pool bar C, Fable's sizes) leave about 1.4px under the slant */
+     fit.length > 0 && fit.every(f => f.top >= 1 && f.bottom >= 1),
      JSON.stringify(fit.slice(0, 3)));
 
   /* THE COLOUR RULE: green all through on a win, the paper-side red all
@@ -5228,15 +5231,17 @@ console.log('\n53b. Everything on a final card must be readable on it');
     { startISO: past, weeks: 2, gamesPerWeek: 16, playerCount: 13, lopsided: true });
   await LP.waitForTimeout(800);
   const page2 = LP;
+  /* v1.86.5 the chip is now the whole narrow side: an outline in the team
+     colour (which carries CIN's 2.76:1 as a graphic) around a 7px dot. */
   const chip = await page2.evaluate(() => {
-    const c = document.querySelector('.card .cons-key .pchip');
-    return c ? { shadow: getComputedStyle(c).boxShadow,
-                 w: Math.round(c.getBoundingClientRect().width) } : null;
+    const c = document.querySelector('.card .cbar .cchip'), d = c && c.querySelector('i');
+    return c ? { border: getComputedStyle(c).borderTopWidth, style: getComputedStyle(c).borderTopStyle,
+                 w: d ? Math.round(d.getBoundingClientRect().width) : 0 } : null;
   });
   ok('the narrow-side chip is on screen', !!chip, JSON.stringify(chip));
-  ok('it carries its hairline ring',
-     chip && /rgba?\(/.test(chip.shadow) && chip.shadow !== 'none', JSON.stringify(chip));
-  ok('and is 9px square', chip && chip.w === 9, chip && String(chip.w));
+  ok('it carries its outline in the team colour',
+     chip && chip.style === 'solid' && parseFloat(chip.border) >= 1, JSON.stringify(chip));   // 1.5px, drawn as 1 on a 1x screen
+  ok('and its dot is 7px', chip && chip.w === 7, chip && String(chip.w));
 
   /* THE HEAD IS CENTRED, AND MEASURED RATHER THAN TRUSTED. `.meta` gives
      its first child margin-right:auto and `.cd` margin-left:auto, so a
@@ -5260,32 +5265,23 @@ console.log('\n53b. Everything on a final card must be readable on it');
      centred.every(h => Math.abs(h.off) <= 1),
      JSON.stringify(centred.filter(h => Math.abs(h.off) > 1).slice(0, 4)));
 
-  /* W1: THE NARROW SIDE'S FIGURE SITS ON ITS OWN SIDE OF THE SPLIT.
-     This is the whole point of the change and the one thing that could
-     silently not be true — the figure would still be on screen, still
-     say the right number, and just be at the wrong end. So compare the
-     centre of the figure with the centre of the bar, and the centre of
-     the narrow segment with the centre of the bar, and require them to
-     agree. */
+  /* W1: THE NARROW SIDE SITS ON ITS OWN SIDE OF THE SPLIT. v1.86.5: the
+     narrow side is a chip in the bar row, so its own side is where it is
+     drawn. The rule that keeps it there is order: away first, home second,
+     never sorted by size. Graded by the chip's centre against the bar's,
+     against the side it says it belongs to, and the team it names. */
   const sides = await page2.evaluate(() => {
     const out = [];
     document.querySelectorAll('.cons').forEach((cons, i) => {
-      const note = cons.querySelector('.cons-key b'); if (!note) return;
-      const bar = cons.querySelector('.cbar:not(.cons-key)');
-      const segs = [...bar.children]; if (segs.length < 2) return;
-      const br = bar.getBoundingClientRect(), mid = (br.left + br.right) / 2;
-      const small = segs.reduce((m, sg) =>
-        sg.getBoundingClientRect().width < m.getBoundingClientRect().width ? sg : m);
-      /* THE SQUARE IS THE FIGURE'S ANCHOR, so its side is graded, not the
-         words'. The words hang off the square's inner side and are wide
-         enough that, from a square in the wrong place, they can still
-         reach the right half: mutation 31 walked straight through a
-         version of this check that measured the words. */
-      const anchor = cons.querySelector('.cons-key .pchip') || note;
-      const sr = small.getBoundingClientRect(), nr = anchor.getBoundingClientRect();
-      out.push({ i, txt: note.textContent.trim(),
-                 sliver: (sr.left + sr.right) / 2 > mid ? 'right' : 'left',
-                 note: (nr.left + nr.right) / 2 > mid ? 'right' : 'left' });
+      const chip = cons.querySelector('.cbar .cchip'); if (!chip) return;
+      const bar = cons.querySelector('.cbar'), card = cons.closest('.card');
+      const br = bar.getBoundingClientRect(), mid = (br.left + br.right) / 2, cr = chip.getBoundingClientRect();
+      const lab = (bar.getAttribute('aria-label') || '').split(', ');
+      out.push({ i, txt: chip.textContent.trim(),
+                 sliver: chip.classList.contains('l') ? 'left' : 'right',
+                 note: (cr.left + cr.right) / 2 > mid ? 'right' : 'left',
+                 team: (chip.classList.contains('l') ? lab[0] : lab[1]) || '',
+                 onCard: cr.left >= card.getBoundingClientRect().left && cr.right <= card.getBoundingClientRect().right });
     });
     return out;
   });
@@ -5293,34 +5289,12 @@ console.log('\n53b. Everything on a final card must be readable on it');
      there are any" would let the whole check disappear the moment the
      generator drifted — which is the failure this replaced. */
   ok('the lopsided fixture produced narrow splits', sides.length > 0, String(sides.length));
-  ok("the narrow side's figure sits on its own side of the split",
-     sides.length > 0 && sides.every(x => x.sliver === x.note),
-     JSON.stringify(sides.filter(x => x.sliver !== x.note).slice(0, 4)));
-  ok('and it names the team whose sliver it is',
-     sides.every(x => /^[A-Z]{2,3} \d+%$/.test(x.txt)),
-     JSON.stringify(sides.slice(0, 3).map(x => x.txt)));
-  /* LEE'S RULE, v1.41.0: the colour square is the key to a colour, so it
-     sits CENTRED under the sliver it stands for, and the words hang off
-     its inner side. Measured against the real bar, both ways round: the
-     square's centre against the sliver's centre, to half a pixel. */
-  const keys = await page2.evaluate(() => [...document.querySelectorAll('.cons')].map(cons => {
-    const chip = cons.querySelector('.cons-key .pchip'); if (!chip) return null;
-    const segs = [...cons.querySelectorAll('.cbar:not(.cons-key) .cseg')]; if (segs.length < 2) return null;
-    const sm = segs.reduce((m, sg) => sg.getBoundingClientRect().width < m.getBoundingClientRect().width ? sg : m)
-      .getBoundingClientRect();
-    const ch = chip.getBoundingClientRect(), words = cons.querySelector('.cons-key b').getBoundingClientRect();
-    const box = cons.getBoundingClientRect(), left = (sm.left + sm.right) / 2 < (box.left + box.right) / 2;
-    return { off: +(((ch.left + ch.right) / 2) - ((sm.left + sm.right) / 2)).toFixed(2),
-             inner: left ? words.left >= ch.right : words.right <= ch.left,
-             onCard: words.left >= box.left && words.right <= box.right,
-             side: left ? 'left' : 'right' };
-  }).filter(Boolean));
-  ok('the colour square is centred under the sliver it stands for',
-     keys.length > 0 && keys.every(k => Math.abs(k.off) <= 0.5),
-     JSON.stringify(keys.filter(k => Math.abs(k.off) > 0.5).slice(0, 3)));
-  ok('with the words on its inner side, on the card, both ways round',
-     keys.every(k => k.inner && k.onCard) && new Set(keys.map(k => k.side)).size === 2,
-     JSON.stringify(keys.slice(0, 4)));
+  ok("the narrow side's chip sits on its own side of the split",
+     sides.length > 0 && sides.every(x => x.sliver === x.note && x.onCard),
+     JSON.stringify(sides.filter(x => x.sliver !== x.note || !x.onCard).slice(0, 4)));
+  ok('and it names the team whose side it is',
+     sides.every(x => /^[A-Z]{2,3} \d+%$/.test(x.txt) && x.txt === x.team),
+     JSON.stringify(sides.slice(0, 3).map(x => [x.txt, x.team])));
   /* BOTH WAYS ROUND, or the check passes on a fixture that only ever
      puts the sliver on one side and never exercises the swap. */
   ok('and the fixture covers a narrow left AND a narrow right',

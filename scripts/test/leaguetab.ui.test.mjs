@@ -63,19 +63,36 @@ async function suite(base) {
   await block(async () => { // 1. the tab and the strip
     const a = await open(base, lee());
     ok('1 the fourth tab reads League', (await a.page.textContent('.tab[data-tab="settings"]')).trim() === 'League', await a.page.textContent('.tab[data-tab="settings"]'));
-    ok('1 the strip names the league on the Picks tab', await a.vis('#lgStrip') && /^Old Crew \d+ players? Commish$/i.test(await a.T('#lgStrip')), await a.T('#lgStrip'));
+    /* v1.86.5 (Fable's B3) the count left the strip; the spoken label keeps it */
+    ok('1 the strip names the league on the Picks tab', await a.vis('#lgStrip') && /^Old Crew Commish$/i.test(await a.T('#lgStrip'))
+      && /^Old Crew, \d+ players?, you run this league\. Open the League tab\.$/.test(await a.page.getAttribute('#lgStrip', 'aria-label')), await a.T('#lgStrip'));
     /* v1.74.0 it sits under PICK'EM, the name in its own white box, the count and arrow outside it */
     /* v1.75.0 the tab row moved to the glass bar at the bottom, so the strip now sits above the week numbers */
     ok('1 v1.74.0 it sits under PICK\'EM, above the week numbers', await a.page.evaluate(() => { const s = document.querySelector('#lgStrip b').getBoundingClientRect(),
-      b = document.querySelector('.brand .b2').getBoundingClientRect(), t = document.querySelector('.wklab').getBoundingClientRect(); return s.top >= b.bottom - 1 && s.bottom <= t.top; }));
+      b = document.querySelector('.brand .b2').getBoundingClientRect(), t = document.querySelector('#weeks').getBoundingClientRect(); return s.top >= b.bottom - 1 && s.bottom <= t.top; }));
+    ok('1 v1.86.5 the name sits dead center on its own row', await a.page.evaluate(() => { const s = document.getElementById('lgStrip').getBoundingClientRect(), b = document.querySelector('#lgStrip b').getBoundingClientRect();
+      return Math.abs((b.left + b.right) / 2 - (s.left + s.right) / 2) <= 1 && !document.getElementById('lgStrip').classList.contains('fit'); }));
     ok('1 v1.74.0 only the name is boxed; the count and the arrow are outside the box', await a.page.evaluate(() => { const st = document.getElementById('lgStrip'), b = st.querySelector('b'), cs = getComputedStyle(b);
-      return b.textContent === 'Old Crew' && parseFloat(cs.borderTopWidth) >= 1 && getComputedStyle(st).borderTopWidth === '0px' && !!st.querySelector('svg.chev') && !b.querySelector('svg') && /players?/.test(st.querySelector('span').textContent); }));
+      return b.textContent === 'Old Crew' && parseFloat(cs.borderTopWidth) >= 1 && getComputedStyle(st).borderTopWidth === '0px' && !!st.querySelector('svg.chev') && !b.querySelector('svg') && !/players?/.test(st.innerText); }));
     for (const t of ['grid', 'standings']) { await a.page.click(`.tab[data-tab="${t}"]`); await a.page.waitForTimeout(200); }
     ok('1 and stays on every tab', await a.vis('#lgStrip'));
     await a.page.click('#lgStrip'); await a.page.waitForTimeout(700);
     ok('1 tapping the strip opens the League tab on its League section', await a.page.evaluate(() => document.querySelector('.tab[data-tab="settings"]').getAttribute('aria-selected') === 'true')
       && (await a.page.evaluate(() => document.getElementById('settingsBox').dataset.sub)) === 'league');
     ok('1 no page errors', a.errs.length === 0, a.errs.join(' | '));
+  });
+
+  await block(async () => { // 1b. Fable's review of B3, items 4 and 7: the header's hidden words, and the longest name on the smallest phone
+    const a = await open(base, lee());
+    const hid = await a.page.evaluate(() => [...document.querySelectorAll('.b1, .wklab')].map(e => ({ t: e.textContent.trim(), h: e.getBoundingClientRect().height })));
+    ok('1b "Weekly NFL" and "NFL Week" are gone from the header', hid.length >= 2 && hid.every(x => x.h === 0), JSON.stringify(hid));
+    const L = "Joe's Crew Family Football League";
+    const pl = lee(); pl.pool = { ...pl.pool, name: L }; pl.league.pools[0].name = L;
+    const b = await open(base, pl, { w: 320 });
+    const g = await b.page.evaluate(() => { const st = document.getElementById('lgStrip'), n = st.querySelector('b'), r = st.getBoundingClientRect(), nb = n.getBoundingClientRect(), af = st.querySelector('.after').getBoundingClientRect();
+      return { fit: st.classList.contains('fit'), name: n.textContent, cut: n.scrollWidth > n.clientWidth, ell: getComputedStyle(n).textOverflow, left: nb.left, right: af.right, rl: r.left, rr: r.right, role: !!st.querySelector('.role'), sw: document.documentElement.scrollWidth - innerWidth }; });
+    ok('1b at 320px a 33 letter name and COMMISH sit together, centered, inside the row, ending in "..." at worst', g.fit && g.role && g.left >= g.rl - .5 && g.right <= g.rr + .5 && g.sw <= 0 && (!g.cut || g.ell === 'ellipsis'), JSON.stringify(g));
+    ok('1b no page errors', a.errs.length + b.errs.length === 0, a.errs.concat(b.errs).join(' | '));
   });
 
   await block(async () => { // 2. the sub tabs
@@ -188,6 +205,9 @@ const MUTATIONS = [
   ['G18', 'the old Help tab lands on League', "  if(name==='help')name='profile';", "  if(false)name='profile';", ['3 a phone that remembered the old Help tab opens Profile, where How to play is']],
   ['G19', 'no walkthrough row', "      +'<button type=\"button\" class=\"sl-row\" id=\"hpReplay\"><span class=\"sl-tx\"><b>Show me the walkthrough again</b></span></button>';", "      +'';", ['2 v1.74.0 How to play has the questions, the walkthrough row last, and no old full guide']],
   ['G20', 'the whole strip is boxed', ".lgstrip b{color:var(--paper);border:1.5px solid var(--paper);", ".lgstrip{border:1.5px solid #fff}.lgstrip b{color:var(--paper);border:0 solid var(--paper);", ['1 v1.74.0 only the name is boxed; the count and the arrow are outside the box']],
+  ['G24', 'the name is pushed off center', ".lgrow .lgstrip b{grid-column:2;", ".lgrow .lgstrip b{grid-column:1;", ['1 v1.86.5 the name sits dead center on its own row']],
+  ['G25', '"NFL Week" comes back', ".topbar .wklab{display:none}", ".topbar .wklabX{display:none}", ['1b "Weekly NFL" and "NFL Week" are gone from the header']],
+  ['G26', 'a long name is never paired up', "  if(over)el.classList.add('fit');", "", ['1b at 320px a 33 letter name and COMMISH sit together, centered, inside the row, ending in "..." at worst']],
   ['G21', 'the strip drops below the week numbers', ".lgstrip{align-self:flex-start;", ".lgstrip{position:absolute;top:220px;align-self:flex-start;", ['1 v1.74.0 it sits under PICK\'EM, above the week numbers']],
   ['G14', 'Profile shows league tools', '<div class="opt hide" id="myOpt" data-pane="league">', '<div class="opt hide" id="myOpt" data-pane="profile">', ['2 Profile: reminders, time zone, sign out and version, no league tools']],
 ];
